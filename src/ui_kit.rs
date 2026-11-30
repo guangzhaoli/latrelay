@@ -4,7 +4,7 @@
 //! 弹出菜单的上下箭头、展开三角、提示条、侧边栏条目和几个手绘图标。
 //! 强调色取 Apple 公开的系统色；背景灰度是对照截图凭眼睛调的，不是官方数值。
 
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, RichText, Sense, Shape, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, RichText, Sense, Stroke, Ui};
 use std::sync::Arc;
 
 pub const SEMIBOLD: &str = "semibold";
@@ -30,9 +30,6 @@ pub struct Palette {
     pub green: Color32,
     pub orange: Color32,
     pub red: Color32,
-    pub purple: Color32,
-    pub indigo: Color32,
-    pub teal: Color32,
     pub gray: Color32,
 }
 
@@ -55,9 +52,6 @@ pub fn palette(dark: bool) -> Palette {
             green: Color32::from_rgb(48, 209, 88),
             orange: Color32::from_rgb(255, 159, 10),
             red: Color32::from_rgb(255, 69, 58),
-            purple: Color32::from_rgb(191, 90, 242),
-            indigo: Color32::from_rgb(94, 92, 230),
-            teal: Color32::from_rgb(64, 200, 224),
             gray: Color32::from_rgb(142, 142, 147),
         }
     } else {
@@ -78,9 +72,6 @@ pub fn palette(dark: bool) -> Palette {
             green: Color32::from_rgb(52, 199, 89),
             orange: Color32::from_rgb(255, 149, 0),
             red: Color32::from_rgb(255, 59, 48),
-            purple: Color32::from_rgb(175, 82, 222),
-            indigo: Color32::from_rgb(88, 86, 214),
-            teal: Color32::from_rgb(48, 176, 199),
             gray: Color32::from_rgb(142, 142, 147),
         }
     }
@@ -359,6 +350,26 @@ impl Form {
         }
     }
 
+    /// 可选的一行（列表选择）：标题 + 灰色副标题，选中时右侧打勾。返回是否被点击。
+    pub fn choice(&mut self, ui: &mut Ui, selected: bool, title: &str, sub: &str) -> bool {
+        self.separator(ui);
+        let p = pal(ui);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let painter = ui.painter();
+        if resp.hovered() && ui.is_enabled() {
+            painter.rect_filled(rect.expand2(vec2(8.0, -2.0)), CornerRadius::same(6), p.tertiary.gamma_multiply(0.25));
+        }
+        let fg = if ui.is_enabled() { p.label } else { p.tertiary };
+        let painter = painter.with_clip_rect(rect.with_max_x(rect.right() - 22.0));
+        painter.text(pos2(rect.left(), rect.center().y - 8.0), egui::Align2::LEFT_CENTER, title, FontId::new(13.0, FontFamily::Name(SEMIBOLD.into())), fg);
+        painter.text(pos2(rect.left(), rect.center().y + 9.0), egui::Align2::LEFT_CENTER, sub, FontId::proportional(11.0), p.secondary);
+        if selected {
+            let c = pos2(rect.right() - 8.0, rect.center().y);
+            ui.painter().line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], Stroke::new(2.0, p.accent));
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
     /// 占满一行的自定义内容（例如提示条、说明段落）。
     pub fn full(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         self.separator(ui);
@@ -430,7 +441,12 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &
         let resp = ui.interact(r, ui.scope_id().with(("seg", i)), Sense::click());
         let sel = *value == *v;
         if sel {
-            let fill = if dark { Color32::from_rgb(100, 100, 104) } else { Color32::WHITE };
+            let fill = match (dark, ui.is_enabled()) {
+                (true, true) => Color32::from_rgb(100, 100, 104),
+                (true, false) => Color32::from_rgb(72, 72, 75),
+                (false, true) => Color32::WHITE,
+                (false, false) => Color32::from_rgb(244, 244, 246),
+            };
             ui.painter().rect_filled(r.translate(vec2(0.0, 0.5)), CornerRadius::same(5), Color32::from_black_alpha(25));
             ui.painter().rect_filled(r, CornerRadius::same(5), fill);
         } else if resp.hovered() && ui.is_enabled() {
@@ -438,7 +454,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &
         } else if i > 0 && *value != items[i - 1].0 {
             ui.painter().vline(r.left(), r.shrink2(vec2(0.0, 4.0)).y_range(), Stroke::new(1.0, p.separator));
         }
-        let color = if ui.is_enabled() { p.label } else { p.tertiary };
+        let color = match (ui.is_enabled(), sel) {
+            (true, _) => p.label,
+            (false, true) => p.secondary,
+            (false, false) => p.tertiary,
+        };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *t, font.clone(), color);
         if resp.clicked() && !sel {
             *value = *v;
@@ -479,29 +499,11 @@ pub fn disclosure(title: &str) -> egui::CollapsingHeader {
     egui::CollapsingHeader::new(semibold(title, 13.0)).icon(disclosure_icon)
 }
 
-/// 主按钮（强调色填充）。
-pub fn prominent_button(ui: &mut Ui, text: &str) -> Response {
-    let p = pal(ui);
-    ui.add(
-        egui::Button::new(RichText::new(text).size(13.0).color(Color32::WHITE))
-            .fill(if ui.is_enabled() { p.accent } else { p.gray })
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(vec2(96.0, 26.0)),
-    )
-}
-
-/// 普通按钮（和系统的推按钮一样：灰底圆角）。
-pub fn push_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).size(13.0)).corner_radius(CornerRadius::same(6)).min_size(vec2(96.0, 26.0)))
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
     Info,
     Warn,
     Error,
-    Ok,
 }
 
 /// 提示条：左侧圆形图标 + 文字，浅色底。
@@ -511,7 +513,6 @@ pub fn notice(ui: &mut Ui, tone: Tone, text: &str) {
         Tone::Info => p.accent,
         Tone::Warn => p.orange,
         Tone::Error => p.red,
-        Tone::Ok => p.green,
     };
     egui::Frame::new()
         .fill(c.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.10 }))
@@ -524,7 +525,6 @@ pub fn notice(ui: &mut Ui, tone: Tone, text: &str) {
                 ui.painter().circle_filled(r.center(), 8.0, c);
                 let glyph = match tone {
                     Tone::Info => "i",
-                    Tone::Ok => "✓",
                     _ => "!",
                 };
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, FontId::new(11.0, FontFamily::Name(SEMIBOLD.into())), Color32::WHITE);
@@ -562,8 +562,6 @@ pub enum Icon {
     Send,
     Receive,
     Settings,
-    Network,
-    Speaker,
 }
 
 /// 在 `rect` 里画白色线条图标（用在彩色圆角方块或圆形里）。
@@ -599,20 +597,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             }
             painter.circle_stroke(c, 5.0 * s, Stroke::new(2.0 * s, color));
             painter.circle_filled(c, 1.6 * s, color);
-        }
-        Icon::Network => {
-            // Wi-Fi 扇形
-            let base = c + vec2(0.0, 5.0 * s);
-            painter.circle_filled(base, 1.6 * s, color);
-            for rad in [5.0f32, 9.0] {
-                arc(painter, base, rad * s, -std::f32::consts::FRAC_PI_2 - 0.75, -std::f32::consts::FRAC_PI_2 + 0.75, st);
-            }
-        }
-        Icon::Speaker => {
-            let body = vec![c + vec2(-6.0 * s, -2.5 * s), c + vec2(-3.0 * s, -2.5 * s), c + vec2(1.0 * s, -6.0 * s), c + vec2(1.0 * s, 6.0 * s), c + vec2(-3.0 * s, 2.5 * s), c + vec2(-6.0 * s, 2.5 * s)];
-            painter.add(Shape::convex_polygon(body, color, Stroke::NONE));
-            arc(painter, c + vec2(1.0 * s, 0.0), 4.0 * s, -0.8, 0.8, st);
-            arc(painter, c + vec2(1.0 * s, 0.0), 7.0 * s, -0.8, 0.8, st);
         }
     }
 }

@@ -952,24 +952,39 @@ impl App {
     // ———————————————————————— 接收端 ————————————————————————
     fn ui_receiver(&mut self, ui: &mut egui::Ui) {
         let running = self.receiver.is_some();
+        let pal = k::pal(ui);
         page_title(
             ui,
             tr("接收", "Receive"),
             tr("播放另一台设备的声音，或把它当作本机的麦克风", "Play another device's audio, or use it as this device's microphone"),
         );
 
-        // ① 状态卡
+        // ① 状态
         let mut toggle = false;
-        card(ui, |ui| {
+        ui.add_space(6.0);
+        k::group(ui, |ui| {
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
+                let state = self.receiver.as_ref().map(|r| r.stats.state());
+                let tile = match state {
+                    Some(State::Streaming) => pal.green,
+                    Some(State::Rejected | State::Error) => pal.red,
+                    Some(_) => pal.orange,
+                    None => pal.orange,
+                };
+                k::icon_tile(ui, k::Icon::Receive, tile, 40.0);
+                ui.add_space(4.0);
+                let text_w = (ui.available_width() - 130.0).max(160.0);
                 ui.vertical(|ui| {
+                    ui.set_max_width(text_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     if let Some(r) = &self.receiver {
                         let st = &r.stats;
                         let state = st.state();
                         let c = match state {
-                            State::Streaming => GREEN,
-                            State::Rejected | State::Error => RED,
-                            _ => AMBER,
+                            State::Streaming => pal.green,
+                            State::Rejected | State::Error => pal.red,
+                            _ => pal.orange,
                         };
                         let who = st.sender_name.lock().unwrap().clone();
                         let src = st.sender_source.lock().unwrap().clone();
@@ -980,17 +995,25 @@ impl App {
                             let avg = st.est_avg_us.load(Ordering::Relaxed) as f64 / 1000.0;
                             let max = st.est_max_us.load(Ordering::Relaxed) as f64 / 1000.0;
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("{est:.1}")).size(34.0).strong());
-                                ui.label(RichText::new(tr("ms 端到端延迟", "ms end-to-end latency")).size(15.0));
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(k::semibold(format!("{est:.1}"), 30.0).color(pal.label));
+                                ui.label(RichText::new(tr("ms 端到端延迟", "ms end-to-end")).size(13.0).color(pal.secondary));
                             });
-                            ui.label(RichText::new(tf!("近 10 秒：平均 {avg:.1} ms，最大 {max:.1} ms", "Last 10 s: avg {avg:.1} ms, max {max:.1} ms")).weak());
+                            ui.label(
+                                RichText::new(tf!("近 10 秒：平均 {avg:.1} ms，最大 {max:.1} ms", "Last 10 s: avg {avg:.1} ms, max {max:.1} ms"))
+                                    .size(12.0)
+                                    .color(pal.secondary),
+                            );
                         } else {
-                            ui.label(RichText::new(tf!("正在连接 {}", "Connecting to {}", r.server)).size(20.0).strong());
+                            ui.label(k::semibold(tf!("正在连接 {}", "Connecting to {}", r.server), 15.0).color(pal.label));
                         }
                     } else {
-                        status_chip(ui, ui.visuals().weak_text_color(), tr("未连接", "Not connected"));
-                        ui.label(RichText::new(tr("在下方选一个发送端，然后点「连接」", "Choose a sender below")).size(20.0).strong());
-                        ui.label(RichText::new(tr("断线后会自动重连", "Reconnects automatically if dropped")).weak());
+                        ui.label(k::semibold(tr("未连接", "Not connected"), 15.0).color(pal.label));
+                        ui.label(
+                            RichText::new(tr("在下方选一个发送端，然后点「连接」；断线后会自动重连", "Choose a sender below and press Connect; reconnects automatically if dropped"))
+                                .size(12.0)
+                                .color(pal.secondary),
+                        );
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1001,14 +1024,22 @@ impl App {
                     }
                 });
             });
+            ui.add_space(10.0);
             if let Some(r) = &self.receiver {
                 let raw = r.jitter.take_peak();
                 self.recv_peak = (self.recv_peak * 0.7).max(raw);
-                ui.add_space(4.0);
-                level_meter(ui, self.recv_peak);
+                let rr = ui.available_rect_before_wrap();
+                ui.painter().hline(rr.left()..=rr.right(), rr.top(), egui::Stroke::new(0.5, pal.separator));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("电平", "Level")).size(12.0).color(pal.secondary));
+                    level_meter(ui, self.recv_peak);
+                });
+                ui.add_space(8.0);
                 let alerts = self.receiver_alerts(raw);
                 for (lv, t) in &alerts {
                     banner(ui, *lv, t);
+                    ui.add_space(8.0);
                 }
             }
         });
@@ -1023,105 +1054,122 @@ impl App {
         }
         let running = self.receiver.is_some();
 
-        // ② 连接设置
-        card(ui, |ui| {
-            card_title(
-                ui,
-                tr("连接", "Connection"),
-                if running { tr("已连接时不能修改，先断开", "Locked while connected; disconnect first") } else { "" },
-            );
+        // ② 连接
+        k::section(
+            ui,
+            tr("连接", "Connection"),
+            if running { tr("已连接时不能修改，先断开", "Locked while connected; disconnect first") } else { "" },
+        );
+        k::group(ui, |ui| {
             ui.add_enabled_ui(!running, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("用途", "Mode"));
-                    if ui.selectable_value(&mut self.cfg.mic_mode, false, tr("播放到耳机 / 音箱", "Play on headphones / speakers")).changed()
-                        | ui.selectable_value(&mut self.cfg.mic_mode, true, tr("当作本机麦克风", "Use as microphone")).changed()
-                    {
+                let mut f = k::Form::new();
+                f.row(ui, tr("用途", "Mode"), |ui| {
+                    if k::segmented(
+                        ui,
+                        &mut self.cfg.mic_mode,
+                        &[(false, tr("播放到耳机 / 音箱", "Play on speakers")), (true, tr("当作本机麦克风", "Use as microphone"))],
+                    ) {
                         self.dirty = true;
                     }
                 });
                 if self.cfg.mic_mode {
-                    self.mic_mode_hint(ui);
+                    f.full(ui, |ui| self.mic_mode_hint(ui));
                 }
-                ui.add_space(4.0);
-
-                if !running {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("局域网里的发送端", "Senders on LAN")).strong());
-                    let busy = *self.scanning.lock().unwrap();
-                    if busy {
-                        ui.spinner();
-                    } else if ui.small_button(tr("重新搜索", "Rescan")).clicked() {
-                        self.scan(ui.ctx());
-                    }
-                });
-                let found = self.found.lock().unwrap().clone();
-                if found.is_empty() {
-                    ui.label(RichText::new(tr(
-                        "还没找到。确认对方已点「开始发送」且在同一个局域网，或在下面手动输入地址。",
-                        "None found yet. Make sure the other device clicked Start sending and is on the same LAN, or enter an address below.",
-                    ))
-                    .weak());
-                }
-                for f in &found {
-                    let sel = self.cfg.receiver.server == f.addr.to_string();
-                    let mut text = tf!("{}　{}　{} · {}", "{}  {}  {} · {}", f.info.name, f.addr.ip(), f.info.source, f.info.os);
-                    if f.info.needs_pin {
-                        text += tr("　需要配对码", "  pairing code required");
-                    }
-                    if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(sel, text)).clicked() {
-                        self.cfg.receiver.server = f.addr.to_string();
-                        self.dirty = true;
-                    }
-                }
-                }
-                ui.add_space(4.0);
-                egui::Grid::new("recv_main").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 10.0]).show(ui, |ui| {
-                    ui.label(tr("地址", "Address"));
+                f.row(ui, tr("地址", "Address"), |ui| {
                     if ui
-                        .add(egui::TextEdit::singleline(&mut self.cfg.receiver.server).hint_text(tr("IP、IP:端口 或主机名", "IP, IP:port or hostname")).desired_width(240.0))
+                        .add(egui::TextEdit::singleline(&mut self.cfg.receiver.server).hint_text(tr("IP、IP:端口 或主机名", "IP, IP:port or hostname")).desired_width(220.0))
                         .changed()
                     {
                         self.dirty = true;
                     }
-                    ui.end_row();
-
-                    ui.label(tr("输出到", "Output"));
-                    ui.horizontal(|ui| {
-                        let cur = self.cfg.receiver.output.clone().unwrap_or_else(|| tr("系统默认（跟随切换）", "System default (follows changes)").into());
-                        egui::ComboBox::from_id_salt("out").width((col2_width(ui) - 90.0).clamp(160.0, 300.0)).selected_text(cur).show_ui(ui, |ui| {
-                            if ui.selectable_label(self.cfg.receiver.output.is_none(), tr("系统默认（跟随切换）", "System default (follows changes)")).clicked() {
-                                self.cfg.receiver.output = None;
+                });
+                f.row(ui, tr("输出到", "Output"), |ui| {
+                    if k::push_small(ui, tr("刷新", "Refresh")).on_hover_text(tr("重新扫描音频设备", "Rescan audio devices")).clicked() {
+                        self.refresh_devices();
+                    }
+                    let cur = self.cfg.receiver.output.clone().unwrap_or_else(|| tr("系统默认（跟随切换）", "System default (follows changes)").into());
+                    let w = (ui.available_width() - 40.0).clamp(160.0, 300.0);
+                    k::popup("out", w, cur).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.cfg.receiver.output.is_none(), tr("系统默认（跟随切换）", "System default (follows changes)")).clicked() {
+                            self.cfg.receiver.output = None;
+                            self.dirty = true;
+                        }
+                        for (n, d) in &self.outputs {
+                            let mut t = n.clone();
+                            if *d {
+                                t += tr("（默认）", " (default)");
+                            }
+                            if audio::is_virtual_cable(n) {
+                                t += tr("　[虚拟声卡]", "  [virtual cable]");
+                            }
+                            if ui.selectable_label(self.cfg.receiver.output.as_ref() == Some(n), t).clicked() {
+                                self.cfg.receiver.output = Some(n.clone());
                                 self.dirty = true;
                             }
-                            for (n, d) in &self.outputs {
-                                let mut t = n.clone();
-                                if *d {
-                                    t += tr("（默认）", " (default)");
-                                }
-                                if audio::is_virtual_cable(n) {
-                                    t += tr("　[虚拟声卡]", "  [virtual cable]");
-                                }
-                                if ui.selectable_label(self.cfg.receiver.output.as_ref() == Some(n), t).clicked() {
-                                    self.cfg.receiver.output = Some(n.clone());
-                                    self.dirty = true;
-                                }
-                            }
-                        });
-                        if ui.button(tr("刷新", "Refresh")).clicked() {
-                            self.refresh_devices();
                         }
                     });
-                    ui.end_row();
                 });
             });
         });
 
+        // 局域网里的发送端（连接后隐藏）
+        if !running {
+            let busy = *self.scanning.lock().unwrap();
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(2.0);
+                ui.label(k::semibold(tr("局域网里的发送端", "Senders on LAN"), 13.0).color(pal.label));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if busy {
+                        ui.spinner();
+                    } else if k::push_small(ui, tr("重新搜索", "Rescan")).clicked() {
+                        self.scan(ui.ctx());
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let found = self.found.lock().unwrap().clone();
+            k::group(ui, |ui| {
+                if found.is_empty() {
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                "还没找到。确认对方已点「开始发送」且在同一个局域网，或在上面手动输入地址。",
+                                "None found yet. Make sure the other device clicked Start sending and is on the same LAN, or enter an address above.",
+                            ))
+                            .size(12.0)
+                            .color(pal.secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(10.0);
+                }
+                let mut f = k::Form::new();
+                for fd in &found {
+                    let sel = self.cfg.receiver.server == fd.addr.to_string();
+                    let mut sub = format!("{} · {} · {}", fd.addr.ip(), fd.info.source, fd.info.os);
+                    if fd.info.needs_pin {
+                        sub += tr(" · 需要配对码", " · pairing code required");
+                    }
+                    if f.choice(ui, sel, &fd.info.name, &sub) {
+                        self.cfg.receiver.server = fd.addr.to_string();
+                        self.dirty = true;
+                    }
+                }
+            });
+        }
+
         // ③ 延迟与音量（实时）
-        card(ui, |ui| {
-            card_title(ui, tr("延迟与音量", "Latency & volume"), tr("可随时调节", "Adjustable anytime"));
-            ui.spacing_mut().slider_width = (col2_width(ui) - 150.0).clamp(100.0, 220.0);
-            egui::Grid::new("recv_live").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 10.0]).show(ui, |ui| {
-                ui.label(tr("延迟档位", "Preset"));
+        k::section(ui, tr("延迟与音量", "Latency & volume"), tr("可随时调节", "Adjustable anytime"));
+        k::group(ui, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 330.0).clamp(100.0, 200.0);
+            let mut f = k::Form::new();
+            let mut hint = self.cfg.preset.hint().to_string();
+            if running {
+                hint += tr("（设备缓冲在重新连接后生效）", " (device buffer applies after reconnecting)");
+            }
+            f.row_note(ui, tr("延迟档位", "Preset"), &hint, |ui| {
                 if preset_combo(ui, "rpreset", &mut self.cfg.preset) {
                     self.cfg.apply_presets();
                     self.dirty = true;
@@ -1129,89 +1177,92 @@ impl App {
                         rx.set_target(self.cfg.receiver.target_ms, self.cfg.receiver.adaptive);
                     }
                 }
-                ui.end_row();
-                ui.label("");
-                let mut hint = self.cfg.preset.hint().to_string();
-                if running {
-                    hint += tr("（设备缓冲在重新连接后生效）", " (device buffer applies after reconnecting)");
-                }
-                ui.label(RichText::new(hint).weak().small());
-                ui.end_row();
-
-                ui.label(tr("音量", "Volume"));
-                ui.horizontal(|ui| {
-                    let g = ui.add(egui::Slider::new(&mut self.cfg.receiver.gain_db, -30.0..=12.0).suffix(" dB"));
-                    let m = ui.toggle_value(&mut self.cfg.recv_muted, tr("静音", "Mute"));
-                    if g.changed() || m.changed() {
-                        self.dirty = true;
-                        if let Some(rx) = &self.receiver {
-                            rx.jitter.set_gain(self.recv_gain());
-                        }
+            });
+            f.row(ui, tr("音量", "Volume"), |ui| {
+                let m = k::toggle_button(ui, &mut self.cfg.recv_muted, tr("静音", "Mute"));
+                k::value_label(ui, format!("{:+.1} dB", self.cfg.receiver.gain_db));
+                let g = ui.add(egui::Slider::new(&mut self.cfg.receiver.gain_db, -30.0..=12.0).show_value(false));
+                if g.changed() || m.changed() {
+                    self.dirty = true;
+                    if let Some(rx) = &self.receiver {
+                        rx.jitter.set_gain(self.recv_gain());
                     }
-                });
-                ui.end_row();
+                }
             });
         });
 
         // ④ 高级
-        egui::CollapsingHeader::new(tr("高级设置", "Advanced")).id_salt("recv_adv").default_open(false).show(ui, |ui| {
+        ui.add_space(10.0);
+        let open = self.preview.as_ref().is_some_and(|p| p.open);
+        k::disclosure(tr("高级设置", "Advanced")).id_salt("recv_adv").default_open(open).show_unindented(ui, |ui| {
             let custom = self.cfg.preset == LatencyPreset::Custom;
-            egui::Grid::new("recv_adv_g").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 10.0]).show(ui, |ui| {
-                ui.label(tr("抖动缓冲", "Jitter buffer"));
-                let r = ui.add_enabled(
-                    custom,
-                    egui::Slider::new(&mut self.cfg.receiver.target_ms, 0.5..=50.0).suffix(" ms").logarithmic(true),
-                );
-                if r.changed() {
-                    self.dirty = true;
-                    if let Some(rx) = &self.receiver {
-                        rx.set_target(self.cfg.receiver.target_ms, self.cfg.receiver.adaptive);
-                    }
-                }
-                ui.end_row();
-                ui.add_enabled_ui(!running, |ui| ui.label(tr("设备缓冲", "Device buffer")));
-                ui.add_enabled_ui(custom && !running, |ui| buffer_combo(ui, "rbuf", &mut self.cfg.receiver.buffer_frames, &mut self.dirty));
-                ui.end_row();
-                if !custom {
-                    ui.label("");
-                    ui.label(RichText::new(tr("以上两项由延迟档位决定；选「自定义」后可修改", "Set by the latency preset; choose Custom to edit")).weak().small());
-                    ui.end_row();
-                }
-                ui.add_enabled_ui(!running, |ui| ui.label(tr("配对码", "Pairing code")));
-                ui.add_enabled_ui(!running, |ui| {
-                    if ui.add(egui::TextEdit::singleline(&mut self.pin_text_r).desired_width(90.0).hint_text(tr("无", "None"))).changed() {
-                        self.cfg.receiver.pin = self.pin_text_r.trim().parse().unwrap_or(0);
-                        self.dirty = true;
-                    }
-                });
-                ui.end_row();
-                if cfg!(windows) {
-                    ui.label("Windows");
-                    ui.add_enabled_ui(!running, |ui| {
-                        ui.vertical(|ui| {
-                            if ui.checkbox(&mut self.cfg.receiver.win_lowlat, tr("最小音频引擎周期", "Minimum audio engine period")).changed() {
-                                self.dirty = true;
+            let fixed = tr("由延迟档位决定；选「自定义」后可修改", "Set by the latency preset; choose Custom to edit");
+            k::group(ui, |ui| {
+                ui.spacing_mut().slider_width = (ui.available_width() - 300.0).clamp(100.0, 220.0);
+                let mut f = k::Form::new();
+                f.row_note(ui, tr("抖动缓冲", "Jitter buffer"), if custom { "" } else { fixed }, |ui| {
+                    ui.add_enabled_ui(custom, |ui| {
+                        k::value_label(ui, format!("{:.1} ms", self.cfg.receiver.target_ms));
+                        let r = ui.add(egui::Slider::new(&mut self.cfg.receiver.target_ms, 0.5..=50.0).logarithmic(true).show_value(false));
+                        if r.changed() {
+                            self.dirty = true;
+                            if let Some(rx) = &self.receiver {
+                                rx.set_target(self.cfg.receiver.target_ms, self.cfg.receiver.adaptive);
                             }
-                            if ui
-                                .checkbox(&mut self.cfg.receiver.win_exclusive, tr("独占模式输出（周期约 3ms）", "Exclusive-mode output (~3 ms period)"))
-                                .on_hover_text(tr(
-                                    "绕过 Windows 混音引擎直接写声卡，输出延迟比共享模式少约 5ms。\n占用期间其他程序（游戏、Discord）不能在这个设备上出声，\n所以只建议给 LatRelay 单独用一个输出设备时开启。打不开时会自动改用共享模式。",
-                                    "Writes straight to the device, bypassing the Windows mixer: about 5 ms less output latency than shared mode.\nWhile held, other apps (games, Discord) cannot play on this device,\nso only enable it when LatRelay has an output device to itself. Falls back to shared mode if it cannot open.",
-                                ))
-                                .changed()
-                            {
+                        }
+                    });
+                });
+                let locked = if running { tr("已连接时不能修改", "Locked while connected") } else { "" };
+                let note = if !custom { fixed } else { locked };
+                f.row_note(ui, tr("设备缓冲", "Device buffer"), note, |ui| {
+                    ui.add_enabled_ui(custom && !running, |ui| buffer_combo(ui, "rbuf", &mut self.cfg.receiver.buffer_frames, &mut self.dirty));
+                });
+                f.row_note(ui, tr("配对码", "Pairing code"), locked, |ui| {
+                    ui.add_enabled_ui(!running, |ui| {
+                        if ui.add(egui::TextEdit::singleline(&mut self.pin_text_r).desired_width(90.0).hint_text(tr("无", "None"))).changed() {
+                            self.cfg.receiver.pin = self.pin_text_r.trim().parse().unwrap_or(0);
+                            self.dirty = true;
+                        }
+                    });
+                });
+                if cfg!(windows) {
+                    f.row_note(ui, tr("最小音频引擎周期", "Minimum engine period"), tr("Windows；连接前设置", "Windows; set before connecting"), |ui| {
+                        ui.add_enabled_ui(!running, |ui| {
+                            if k::switch(ui, &mut self.cfg.receiver.win_lowlat).changed() {
                                 self.dirty = true;
                             }
                         });
                     });
-                    ui.end_row();
+                    f.row_note(
+                        ui,
+                        tr("独占模式输出", "Exclusive-mode output"),
+                        tr("周期约 3ms；占用期间其他程序不能在这个设备上出声", "~3 ms period; other apps cannot play on this device while held"),
+                        |ui| {
+                            ui.add_enabled_ui(!running, |ui| {
+                                if k::switch(ui, &mut self.cfg.receiver.win_exclusive)
+                                    .on_hover_text(tr(
+                                        "绕过 Windows 混音引擎直接写声卡，输出延迟比共享模式少约 5ms。\n占用期间其他程序（游戏、Discord）不能在这个设备上出声，\n所以只建议给 LatRelay 单独用一个输出设备时开启。打不开时会自动改用共享模式。",
+                                        "Writes straight to the device, bypassing the Windows mixer: about 5 ms less output latency than shared mode.\nWhile held, other apps (games, Discord) cannot play on this device,\nso only enable it when LatRelay has an output device to itself. Falls back to shared mode if it cannot open.",
+                                    ))
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                            });
+                        },
+                    );
                 }
             });
         });
 
         if self.receiver.is_some() {
-            egui::CollapsingHeader::new(tr("详细统计", "Statistics")).id_salt("recv_detail").default_open(false).show(ui, |ui| {
-                self.receiver_details(ui);
+            ui.add_space(4.0);
+            k::disclosure(tr("详细统计", "Statistics")).id_salt("recv_detail").default_open(open).show_unindented(ui, |ui| {
+                k::group(ui, |ui| {
+                    ui.add_space(10.0);
+                    self.receiver_details(ui);
+                    ui.add_space(8.0);
+                });
             });
         }
     }
@@ -1325,7 +1376,12 @@ impl App {
         let st = &r.stats;
         let j = &r.jitter;
         let lat = receiver::latency(st, j);
-        ui.label(RichText::new(tr("延迟构成", "Latency breakdown")).strong());
+        ui.horizontal(|ui| {
+            ui.label(k::semibold(tr("延迟构成", "Latency breakdown"), 12.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(tf!("合计 {:.1} ms", "Total {:.1} ms", lat.total())).size(12.0));
+            });
+        });
         latency_bar(ui, &lat);
         ui.add_space(6.0);
         let src_rate = st.src_rate.load(Ordering::Relaxed).max(1) as f64;
@@ -1379,102 +1435,107 @@ impl App {
 
     // ———————————————————————— 设置 ————————————————————————
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        let pal = k::pal(ui);
         page_title(ui, tr("设置", "Settings"), "");
-        card(ui, |ui| {
-            card_title(ui, tr("常规", "General"), "");
-            egui::Grid::new("set_g").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 10.0]).show(ui, |ui| {
-                ui.label(tr("设备名", "Device name"));
-                if ui.add(egui::TextEdit::singleline(&mut self.cfg.device_name).desired_width(240.0)).on_hover_text(tr("在其他设备上显示的名字", "Name shown on other devices")).changed() {
+
+        k::section(ui, tr("常规", "General"), "");
+        k::group(ui, |ui| {
+            let mut f = k::Form::new();
+            f.row(ui, tr("设备名", "Device name"), |ui| {
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.cfg.device_name).desired_width(220.0))
+                    .on_hover_text(tr("在其他设备上显示的名字", "Name shown on other devices"))
+                    .changed()
+                {
                     self.dirty = true;
                 }
-                ui.end_row();
-                ui.label("语言 / Language");
-                ui.horizontal(|ui| {
-                    use crate::i18n::Language;
-                    let mut changed = false;
-                    for (v, t) in [(Language::Auto, crate::i18n::tr("跟随系统", "System")), (Language::Zh, "中文"), (Language::En, "English")] {
-                        changed |= ui.selectable_value(&mut self.cfg.language, v, t).changed();
-                    }
-                    if changed {
-                        crate::i18n::set(self.cfg.language);
-                        // 托盘菜单文字马上跟着换
-                        self.last_tray_update = Instant::now() - Duration::from_secs(1);
-                        self.dirty = true;
-                    }
-                });
-                ui.end_row();
-                ui.label(tr("外观", "Appearance"));
-                ui.horizontal(|ui| {
-                    let a = ui.selectable_value(&mut self.cfg.dark, true, tr("深色", "Dark")).changed();
-                    let b = ui.selectable_value(&mut self.cfg.dark, false, tr("浅色", "Light")).changed();
-                    if a || b {
-                        apply_theme(ui.ctx(), self.cfg.dark);
-                        self.dirty = true;
-                    }
-                });
-                ui.end_row();
+            });
+            f.row(ui, "语言 / Language", |ui| {
+                use crate::i18n::Language;
+                if k::segmented(ui, &mut self.cfg.language, &[(Language::Auto, tr("跟随系统", "System")), (Language::Zh, "中文"), (Language::En, "English")]) {
+                    crate::i18n::set(self.cfg.language);
+                    // 托盘菜单文字马上跟着换
+                    self.last_tray_update = Instant::now() - Duration::from_secs(1);
+                    self.dirty = true;
+                }
+            });
+            f.row(ui, tr("外观", "Appearance"), |ui| {
+                if k::segmented(ui, &mut self.cfg.dark, &[(false, tr("浅色", "Light")), (true, tr("深色", "Dark"))]) {
+                    apply_theme(ui.ctx(), self.cfg.dark);
+                    self.dirty = true;
+                }
             });
         });
 
-        card(ui, |ui| {
-            card_title(ui, tr("启动与窗口", "Startup & window"), "");
-            let mut li = self.login_item;
-            if ui.checkbox(&mut li, tr("登录系统时自动启动（最小化）", "Launch at login (minimized)")).changed() {
-                match crate::autostart::set_enabled(li) {
-                    Ok(()) => self.login_item = crate::autostart::is_enabled(),
-                    Err(e) => self.error = Some(format!("{e:#}")),
+        k::section(ui, tr("启动与窗口", "Startup & window"), "");
+        k::group(ui, |ui| {
+            let mut f = k::Form::new();
+            f.row(ui, tr("登录系统时自动启动（最小化）", "Launch at login (minimized)"), |ui| {
+                let mut li = self.login_item;
+                if k::switch(ui, &mut li).changed() {
+                    match crate::autostart::set_enabled(li) {
+                        Ok(()) => self.login_item = crate::autostart::is_enabled(),
+                        Err(e) => self.error = Some(format!("{e:#}")),
+                    }
                 }
-            }
+            });
             if TRAY_SUPPORTED {
                 let label = if cfg!(target_os = "macos") {
                     tr("在菜单栏显示图标", "Show icon in menu bar")
                 } else {
                     tr("在任务栏通知区显示图标", "Show icon in notification area")
                 };
-                if ui
-                    .checkbox(&mut self.cfg.tray, label)
-                    .on_hover_text(tr("从图标菜单可以开始/停止发送、连接/断开、静音、退出，不用打开窗口", "Start/stop sending, connect/disconnect, mute or quit from the icon menu without opening the window"))
-                    .changed()
-                {
-                    let (ctx, on) = (ui.ctx().clone(), self.cfg.tray);
-                    self.set_tray(&ctx, on);
-                    self.dirty = true;
-                }
+                f.row(ui, label, |ui| {
+                    if k::switch(ui, &mut self.cfg.tray)
+                        .on_hover_text(tr("从图标菜单可以开始/停止发送、连接/断开、静音、退出，不用打开窗口", "Start/stop sending, connect/disconnect, mute or quit from the icon menu without opening the window"))
+                        .changed()
+                    {
+                        let (ctx, on) = (ui.ctx().clone(), self.cfg.tray);
+                        self.set_tray(&ctx, on);
+                        self.dirty = true;
+                    }
+                });
             }
             let bg = if self.cfg.tray && TRAY_SUPPORTED { tr("隐藏到图标", "Hide to icon") } else { tr("最小化", "Minimize") };
             let start_t = tf!("启动时{bg}", "{bg} on launch");
-            let close_t = tf!(
-                "关闭窗口时{bg}（继续在后台运行），用「退出」才真正退出",
-                "{bg} when closing the window (keeps running); use Quit to exit"
-            );
-            for (v, t) in [
-                (&mut self.cfg.auto_send, tr("启动后自动开始发送", "Start sending on launch")),
-                (&mut self.cfg.auto_connect, tr("启动后自动连接上次的发送端", "Connect to last sender on launch")),
-                (&mut self.cfg.start_minimized, start_t.as_str()),
-                (&mut self.cfg.close_to_minimize, close_t.as_str()),
+            let close_t = tf!("关闭窗口时{bg}", "{bg} when closing the window");
+            let close_note = tr("继续在后台运行，用「退出」才真正退出", "Keeps running; use Quit to exit");
+            for (v, t, note) in [
+                (&mut self.cfg.auto_send, tr("启动后自动开始发送", "Start sending on launch"), ""),
+                (&mut self.cfg.auto_connect, tr("启动后自动连接上次的发送端", "Connect to last sender on launch"), ""),
+                (&mut self.cfg.start_minimized, start_t.as_str(), ""),
+                (&mut self.cfg.close_to_minimize, close_t.as_str(), close_note),
             ] {
-                if ui.checkbox(v, t).changed() {
-                    self.dirty = true;
-                }
+                f.row_note(ui, t, note, |ui| {
+                    if k::switch(ui, v).changed() {
+                        self.dirty = true;
+                    }
+                });
             }
         });
 
         #[cfg(target_os = "macos")]
         self.awdl_card(ui);
 
-        card(ui, |ui| {
-            card_title(ui, tr("关于与更新", "About & updates"), "");
-            egui::Grid::new("about_g").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 8.0]).show(ui, |ui| {
-                ui.label(tr("版本", "Version"));
-                ui.label(tf!("{}（协议 v{}）", "{} (protocol v{})", env!("CARGO_PKG_VERSION"), protocol::VERSION));
-                ui.end_row();
-                ui.label(tr("更新源", "Update source"));
+        k::section(ui, tr("关于与更新", "About & updates"), "");
+        let state = self.update.lock().unwrap().clone();
+        let has_source = !self.update_source().is_empty();
+        k::group(ui, |ui| {
+            let mut f = k::Form::new();
+            f.row(ui, tr("版本", "Version"), |ui| {
+                ui.label(
+                    RichText::new(tf!("{}（协议 v{}）", "{} (protocol v{})", env!("CARGO_PKG_VERSION"), protocol::VERSION))
+                        .size(13.0)
+                        .color(pal.secondary),
+                );
+            });
+            f.row(ui, tr("更新源", "Update source"), |ui| {
                 let hint = match crate::update::default_source() {
                     "" => tr("github:用户名/仓库名 或 https://…/latest.json", "github:user/repo or https://…/latest.json").to_string(),
                     d => d.to_string(),
                 };
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.cfg.update_source).hint_text(hint).desired_width(320.0))
+                    .add(egui::TextEdit::singleline(&mut self.cfg.update_source).hint_text(hint).desired_width(300.0))
                     .on_hover_text(tr(
                         "GitHub 发布页写 github:用户名/仓库名；也可以填一个返回 {\"version\",\"url\",\"notes\"} 的地址",
                         "For GitHub releases use github:user/repo, or a URL that returns {\"version\",\"url\",\"notes\"}",
@@ -1483,75 +1544,85 @@ impl App {
                 {
                     self.dirty = true;
                 }
-                ui.end_row();
-                ui.label("");
-                if ui.checkbox(&mut self.cfg.update_auto, tr("启动时自动检查", "Check on launch")).changed() {
+            });
+            f.row(ui, tr("启动时自动检查", "Check on launch"), |ui| {
+                if k::switch(ui, &mut self.cfg.update_auto).changed() {
                     self.dirty = true;
                 }
-                ui.end_row();
-                ui.label(tr("配置文件", "Config file"));
-                ui.label(RichText::new(config::path().map(|p| p.display().to_string()).unwrap_or_default()).small());
-                ui.end_row();
             });
-            ui.add_space(4.0);
-            let state = self.update.lock().unwrap().clone();
-            let has_source = !self.update_source().is_empty();
-            ui.horizontal(|ui| {
+            f.row(ui, tr("检查更新", "Check for updates"), |ui| {
                 let busy = state == UpdateState::Checking;
-                if ui.add_enabled(has_source && !busy, egui::Button::new(tr("检查更新", "Check for updates"))).clicked() {
+                if ui.add_enabled_ui(has_source && !busy, |ui| k::push_small(ui, tr("立即检查", "Check now"))).inner.clicked() {
                     let ctx = ui.ctx().clone();
                     self.check_update(&ctx);
                 }
                 match &state {
                     UpdateState::Idle if !has_source => {
-                        ui.label(RichText::new(tr("先填写更新源", "Enter an update source first")).weak());
+                        ui.label(RichText::new(tr("先填写更新源", "Enter an update source first")).size(12.0).color(pal.secondary));
                     }
                     UpdateState::Idle => {}
                     UpdateState::Checking => {
+                        ui.label(RichText::new(tr("正在检查…", "Checking…")).size(12.0).color(pal.secondary));
                         ui.spinner();
-                        ui.label(tr("正在检查…", "Checking…"));
                     }
                     UpdateState::Done(Ok(crate::update::Outcome::UpToDate { latest })) => {
-                        ui.colored_label(GREEN, tf!("已是最新（最新版本 {latest}）", "Up to date (latest {latest})"));
+                        ui.label(RichText::new(tf!("已是最新（最新版本 {latest}）", "Up to date (latest {latest})")).size(12.0).color(pal.green));
                     }
                     UpdateState::Done(Ok(crate::update::Outcome::Available { version, url, .. })) => {
-                        ui.colored_label(BLUE, RichText::new(tf!("发现新版本 {version}", "New version {version} available")).strong());
-                        if !url.is_empty() && ui.button(tr("打开下载页", "Open download page")).clicked() {
+                        if !url.is_empty() && k::push_small(ui, tr("打开下载页", "Open download page")).clicked() {
                             if let Err(e) = crate::update::open_url(url) {
                                 self.error = Some(format!("{e:#}"));
                             }
                         }
+                        ui.label(k::semibold(tf!("发现新版本 {version}", "New version {version} available"), 12.0).color(pal.accent));
                     }
                     UpdateState::Done(Err(e)) => {
-                        ui.colored_label(RED, e);
+                        ui.add(egui::Label::new(RichText::new(e).size(12.0).color(pal.red)).truncate()).on_hover_text(e);
                     }
                 }
             });
             if let UpdateState::Done(Ok(crate::update::Outcome::Available { notes, .. })) = &state
                 && !notes.trim().is_empty()
             {
-                ui.label(RichText::new(notes.trim()).weak().small());
+                f.full(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(notes.trim()).size(12.0).color(pal.secondary)).wrap());
+                });
             }
             if let Some((name, ver)) = self.newer_peer() {
-                banner(ui, Level::Info, &tf!(
+                f.full(ui, |ui| {
+                    banner(ui, Level::Info, &tf!(
                         "局域网里的「{name}」运行的是 {ver}，比本机的 {} 新",
                         "\"{name}\" on the LAN runs {ver}, newer than this device's {}",
                         crate::update::CURRENT
                     ));
+                });
             }
+            let path = config::path().map(|p| p.display().to_string()).unwrap_or_default();
+            f.row(ui, tr("配置文件", "Config file"), |ui| {
+                ui.add(egui::Label::new(RichText::new(&path).size(11.0).color(pal.secondary)).truncate()).on_hover_text(&path);
+            });
         });
 
-        egui::CollapsingHeader::new(tr("低延迟小贴士", "Low-latency tips")).id_salt("tips").default_open(false).show(ui, |ui| {
-            for t in [
-                tr("尽量用有线网络；Wi-Fi 选 5GHz/6GHz，并关闭网卡节能。", "Use a wired network if you can; on Wi-Fi use 5/6 GHz and turn off adapter power saving."),
-                tr("macOS 用 Wi-Fi 时，隔空投送/接力（AWDL）会造成周期性卡顿，传输时可暂时关闭。", "On macOS Wi-Fi, AirDrop/Handoff (AWDL) causes periodic stutter; turn them off while streaming."),
-                tr("两端采样率一致（都设为 48kHz）可以省去重采样。", "Matching sample rates on both ends (both 48 kHz) avoids resampling."),
-                tr("Windows 保持「最小音频引擎周期」开启，可把系统音频周期从 10ms 降到约 2.7ms。", "On Windows keep \"Minimum audio engine period\" on to cut the system audio period from 10 ms to about 2.7 ms."),
-                tr("AI 降噪会增加 10ms 延迟；对延迟敏感时用噪声门。", "AI noise suppression adds 10 ms; use the noise gate when latency matters."),
-                tr("不需要界面时可用命令行版本（latrelay send / latrelay recv），开销更低。", "If you don't need the GUI, the command line (latrelay send / latrelay recv) has lower overhead."),
-            ] {
-                ui.label(format!("·  {t}"));
-            }
+        ui.add_space(10.0);
+        let open = self.preview.as_ref().is_some_and(|p| p.open);
+        k::disclosure(tr("低延迟小贴士", "Low-latency tips")).id_salt("tips").default_open(open).show_unindented(ui, |ui| {
+            k::group(ui, |ui| {
+                ui.add_space(8.0);
+                for t in [
+                    tr("尽量用有线网络；Wi-Fi 选 5GHz/6GHz，并关闭网卡节能。", "Use a wired network if you can; on Wi-Fi use 5/6 GHz and turn off adapter power saving."),
+                    tr("macOS 用 Wi-Fi 时，隔空投送/接力（AWDL）会造成周期性卡顿，传输时可暂时关闭。", "On macOS Wi-Fi, AirDrop/Handoff (AWDL) causes periodic stutter; turn them off while streaming."),
+                    tr("两端采样率一致（都设为 48kHz）可以省去重采样。", "Matching sample rates on both ends (both 48 kHz) avoids resampling."),
+                    tr("Windows 保持「最小音频引擎周期」开启，可把系统音频周期从 10ms 降到约 2.7ms。", "On Windows keep \"Minimum audio engine period\" on to cut the system audio period from 10 ms to about 2.7 ms."),
+                    tr("AI 降噪会增加 10ms 延迟；对延迟敏感时用噪声门。", "AI noise suppression adds 10 ms; use the noise gate when latency matters."),
+                    tr("不需要界面时可用命令行版本（latrelay send / latrelay recv），开销更低。", "If you don't need the GUI, the command line (latrelay send / latrelay recv) has lower overhead."),
+                ] {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new("•").size(12.0).color(pal.secondary));
+                        ui.add(egui::Label::new(RichText::new(t).size(12.0).color(pal.label)).wrap());
+                    });
+                }
+                ui.add_space(8.0);
+            });
         });
     }
 
@@ -1627,11 +1698,6 @@ fn drag_strip(ui: &mut egui::Ui, h: f32) {
 
 // ———————————————————————— 组件 ————————————————————————
 
-/// 两列表格第二列的最大宽度：窗口窄时让说明文字换行，而不是把卡片撑出窗口。
-fn col2_width(ui: &egui::Ui) -> f32 {
-    (ui.available_width() - 150.0).max(220.0)
-}
-
 fn page_title(ui: &mut egui::Ui, title: &str, sub: &str) {
     let p = k::pal(ui);
     ui.label(k::semibold(title, 22.0).color(p.label));
@@ -1640,34 +1706,6 @@ fn page_title(ui: &mut egui::Ui, title: &str, sub: &str) {
         ui.label(RichText::new(sub).size(12.0).color(p.secondary));
     }
     ui.add_space(4.0);
-}
-
-/// 旧式卡片（标题写在卡片里）：外观与分组一致。
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let p = k::pal(ui);
-    let r = egui::Frame::new()
-        .fill(p.group)
-        .stroke(egui::Stroke::new(1.0, p.group_stroke))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner;
-    ui.add_space(10.0);
-    r
-}
-
-fn card_title(ui: &mut egui::Ui, title: &str, note: &str) {
-    let p = k::pal(ui);
-    ui.horizontal(|ui| {
-        ui.label(k::semibold(title, 13.0).color(p.label));
-        if !note.is_empty() {
-            ui.label(RichText::new(note).size(11.0).color(p.secondary));
-        }
-    });
-    ui.add_space(2.0);
 }
 
 fn status_chip(ui: &mut egui::Ui, color: Color32, text: &str) {
@@ -1840,18 +1878,33 @@ impl App {
             self.awdl.polled = Some(Instant::now());
         }
         let Some(up) = self.awdl.up else { return };
-        card(ui, |ui| {
-            card_title(ui, tr("网络", "Network"), "");
+        k::section(ui, tr("网络", "Network"), "");
+        k::group(ui, |ui| {
             let a = &mut self.awdl;
             let busy = a.pending.is_some();
             let mut on = a.guard.is_some() || busy;
-            let r = ui
-                .add_enabled(!busy, egui::Checkbox::new(&mut on, tr("LatRelay 运行期间关闭 AWDL（减少 Wi-Fi 周期性卡顿）", "Turn off AWDL while LatRelay runs (fewer periodic Wi-Fi stalls)")))
-                .on_hover_text(tr(
+            let status = if busy {
+                tr("等待输入管理员密码…", "Waiting for the administrator password…").to_string()
+            } else {
+                let restoring = a.restoring.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+                match (a.guard.is_some(), up) {
+                    (false, false) if restoring => tr("正在恢复 AWDL…", "Restoring AWDL…").into(),
+                    (true, false) => tr("AWDL 已关闭；退出 LatRelay 后自动恢复。", "AWDL is off; it comes back when LatRelay quits.").into(),
+                    (true, true) => tr("正在关闭 AWDL…", "Turning AWDL off…").into(),
+                    (false, true) => tr("减少 Wi-Fi 周期性卡顿；AWDL 现在开着。", "Fewer periodic Wi-Fi stalls; AWDL is currently on.").into(),
+                    (false, false) => tr("AWDL 现在是关着的（不是 LatRelay 关的）。", "AWDL is currently off (not by LatRelay).").into(),
+                }
+            };
+            let mut changed = false;
+            let mut f = k::Form::new();
+            f.row_note(ui, tr("LatRelay 运行期间关闭 AWDL", "Turn off AWDL while LatRelay runs"), &status, |ui| {
+                let r = ui.add_enabled_ui(!busy, |ui| k::switch(ui, &mut on)).inner.on_hover_text(tr(
                     "AWDL 是隔空投送、接力、随航等用的点对点 Wi-Fi，它会周期性切换信道，造成每 0.5 秒左右一次、最长约 70 ms 的卡顿。\n关闭期间隔空投送、无线随航、点对点隔空播放可能用不了，接力 / 通用剪贴板 / 通用控制可能不稳定；普通上网、局域网、蓝牙不受影响。\n需要输入一次管理员密码。LatRelay 退出（包括崩溃）后会自动恢复。",
                     "AWDL is the peer-to-peer Wi-Fi used by AirDrop, Handoff, Sidecar and more. It hops channels periodically, causing stalls of up to ~70 ms about every 0.5 s.\nWhile it is off, AirDrop, wireless Sidecar and peer-to-peer AirPlay may not work, and Handoff / Universal Clipboard / Universal Control may be unreliable. Normal Wi-Fi, LAN and Bluetooth are unaffected.\nAsks for an administrator password once. Restored automatically when LatRelay quits (even if it crashes).",
                 ));
-            if r.changed() {
+                changed = r.changed();
+            });
+            if changed {
                 if on {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let ctx = ui.ctx().clone();
@@ -1867,21 +1920,8 @@ impl App {
                     a.restoring = Some(Instant::now());
                 }
             }
-            let status = if busy {
-                tr("等待输入管理员密码…", "Waiting for the administrator password…").to_string()
-            } else {
-                let restoring = a.restoring.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-                match (a.guard.is_some(), up) {
-                    (false, false) if restoring => tr("正在恢复 AWDL…", "Restoring AWDL…").into(),
-                    (true, false) => tr("AWDL 已关闭；退出 LatRelay 后自动恢复。", "AWDL is off; it comes back when LatRelay quits.").into(),
-                    (true, true) => tr("正在关闭 AWDL…", "Turning AWDL off…").into(),
-                    (false, true) => tr("AWDL 现在开着。", "AWDL is currently on.").into(),
-                    (false, false) => tr("AWDL 现在是关着的（不是 LatRelay 关的）。", "AWDL is currently off (not by LatRelay).").into(),
-                }
-            };
-            ui.label(RichText::new(status).weak().small());
             if let Some((lv, msg)) = a.note.clone() {
-                banner(ui, lv, &msg);
+                f.full(ui, |ui| banner(ui, lv, &msg));
             }
         });
     }
@@ -1918,12 +1958,18 @@ impl eframe::App for App {
         egui::Panel::left("nav")
             .exact_size(190.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(pal.sidebar)
                     .inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 0 }),
             )
-            .show(ui, |ui| self.sidebar(ui));
+            .show(ui, |ui| {
+                // 自己画一条细分隔线（egui 自带的在浅色下太重）
+                let r = ui.max_rect();
+                ui.painter().vline(r.right() + 10.0, r.y_range().expand(40.0), egui::Stroke::new(1.0, pal.separator));
+                self.sidebar(ui)
+            });
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.window)).show(ui, |ui| {
             drag_strip(ui, TITLEBAR_H.max(12.0));
