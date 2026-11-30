@@ -403,11 +403,16 @@ impl Playout {
             let gap_us = if held { hold.max(last - t) } else { last - t };
             let gap_frames = gap_us as f64 * self.src_rate / 1e6;
             if gap_frames <= max as f64 {
-                let inc = (target as u32 / 4).max(24);
-                // 周期性卡顿（如 Wi-Fi 每 0.5s 卡一次）：直接加到刚好盖住最长的那次，
-                // 而不是每断一次加 25%、断好几次才够。
+                // 周期性卡顿（如 Wi-Fi 每 0.5s 卡一次）：直接加到刚好盖住最长的那次（含这次），
+                // 而不是每断一次加 25%、断好几次才够；已经盖住大部分时再按 25% 加会冲过头（实测冲到 108ms，需要的是 91ms）。
+                // 偶发欠载（还没形成周期性卡顿）仍按 25% 递增。
                 let cover = sh.stall_cover_frames(self.src_rate);
-                let want = (target as u32 + inc).max(if cover <= max { cover } else { 0 });
+                let want = if cover > 0 && cover <= max {
+                    let this = (gap_frames * 1.15 + self.src_rate / 1000.0) as u32;
+                    cover.max(this).max(target as u32 + 24)
+                } else {
+                    target as u32 + (target as u32 / 4).max(24)
+                };
                 sh.target_frames.store(want.min(max), Ordering::Relaxed);
             }
         }
