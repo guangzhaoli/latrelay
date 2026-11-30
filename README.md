@@ -10,6 +10,8 @@ Stream system audio or a microphone from one computer to another on your local n
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)
 
+English | [简体中文](README.zh-CN.md)
+
 <img src="docs/receive-dark.png" width="49%" alt="Receive page, dark mode"> <img src="docs/send-light.png" width="49%" alt="Send page, light mode">
 
 </div>
@@ -21,7 +23,6 @@ Stream system audio or a microphone from one computer to another on your local n
 - **Built for latency** — uncompressed 16-bit PCM over UDP, sent straight from the capture callback; adaptive jitter buffer starting at 1 ms; clock drift corrected by windowed-sinc resampling instead of dropping frames.
 - **Mic processing** — RNNoise denoise, echo cancellation (WebRTC AEC3) and automatic gain (AGC2), all sharing one 10 ms block; off by default.
 - **Just works** — auto discovery, pairing PIN, multiple listeners, 5.1/7.1 downmix, auto-reconnect, follows the system default output.
-- **Native feel** — menu bar / tray control, launch at login, light and dark themes, English and 简体中文.
 
 ## Install
 
