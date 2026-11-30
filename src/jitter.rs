@@ -45,6 +45,10 @@ pub struct JitterShared {
     pub net_hold: AtomicU64,
     /// 统计显示用：上次读取以来的最大网络滞留（微秒）。
     pub max_hold_us: AtomicU32,
+    /// 近 `STALL_WINDOW_US` 内超过 `STALL_EVENT_US` 的网络卡顿次数和其中最长的一次（微秒），由网络线程写。
+    /// 用来识别 Wi-Fi 周期性卡顿（如 Mac 的 AWDL），据此一次性把缓冲加到刚好盖住它，并在界面上提示。
+    pub stall_count: AtomicU32,
+    pub stall_peak_us: AtomicU32,
 }
 
 impl JitterShared {
@@ -68,6 +72,8 @@ impl JitterShared {
             stream_gaps: AtomicU64::new(0),
             net_hold: AtomicU64::new(0),
             max_hold_us: AtomicU32::new(0),
+            stall_count: AtomicU32::new(0),
+            stall_peak_us: AtomicU32::new(0),
         })
     }
 
@@ -96,7 +102,18 @@ pub struct HoldMeter {
     delay: u64,
     /// 当前这次滞留事件的最大值及到达时刻（网络线程本地）。
     best: (u64, u64),
+    /// 当前事件的最大滞留（事件结束时若超过 `STALL_EVENT_US` 记为一次卡顿）。
+    ev_max: u64,
+    /// 近 `STALL_WINDOW_US` 内的卡顿：(结束时刻, 滞留)。
+    stalls: std::collections::VecDeque<(u64, u64)>,
 }
+
+/// 超过它的网络滞留算一次"卡顿"（会被统计、用于提示和抗卡顿缓冲）。
+pub const STALL_EVENT_US: u64 = 20_000;
+/// 卡顿统计窗口。
+pub const STALL_WINDOW_US: u64 = 30_000_000;
+/// 窗口内至少这么多次卡顿才算"周期性"，才会据此加缓冲（偶发一次不值得长期多等）。
+pub const STALL_PERIODIC_MIN: u32 = 3;
 
 /// 小于它的滞留视为正常抖动，不上报。
 pub const NET_HOLD_MIN_US: u64 = 3_000;
@@ -137,6 +154,7 @@ impl HoldMeter {
         if d as u32 > mx {
             sh.max_hold_us.store(d.min(u32::MAX as u64) as u32, Ordering::Relaxed);
         }
+        self.track_stall(sh, arrival, d);
         if d < NET_HOLD_MIN_US {
             self.best = (0, 0); // 这次事件结束，下一次卡顿重新取最大值
             return;
@@ -147,6 +165,49 @@ impl HoldMeter {
             self.best = (d, arrival);
             sh.net_hold.store(pack_hold(arrival, d), Ordering::Relaxed);
         }
+    }
+}
+
+impl HoldMeter {
+    /// 卡顿统计：一次滞留事件（滞留从 ≥3ms 回落到 3ms 以下）结束时，最大值超过 20ms 就记一次；
+    /// 窗口外的旧记录丢掉，有变化时发布次数和最长值。
+    fn track_stall(&mut self, sh: &JitterShared, arrival: u64, d: u64) {
+        let mut changed = false;
+        if d >= NET_HOLD_MIN_US {
+            self.ev_max = self.ev_max.max(d);
+        } else if self.ev_max > 0 {
+            if self.ev_max >= STALL_EVENT_US {
+                if self.stalls.len() >= 256 {
+                    self.stalls.pop_front();
+                }
+                self.stalls.push_back((arrival, self.ev_max));
+                changed = true;
+            }
+            self.ev_max = 0;
+        }
+        while let Some(&(t, _)) = self.stalls.front() {
+            if arrival.saturating_sub(t) <= STALL_WINDOW_US {
+                break;
+            }
+            self.stalls.pop_front();
+            changed = true;
+        }
+        if changed {
+            let peak = self.stalls.iter().map(|&(_, h)| h).max().unwrap_or(0);
+            sh.stall_count.store(self.stalls.len() as u32, Ordering::Relaxed);
+            sh.stall_peak_us.store(peak.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+        }
+    }
+}
+
+impl JitterShared {
+    /// 周期性卡顿需要的缓冲（源帧数）：近 30 秒卡顿够多时 = 最长卡顿 × 1.15 + 1ms；否则 0。
+    pub fn stall_cover_frames(&self, src_rate: f64) -> u32 {
+        if self.stall_count.load(Ordering::Relaxed) < STALL_PERIODIC_MIN {
+            return 0;
+        }
+        let peak = self.stall_peak_us.load(Ordering::Relaxed) as f64;
+        ((peak * 1.15 + 1000.0) * src_rate / 1e6) as u32
     }
 }
 
@@ -343,8 +404,11 @@ impl Playout {
             let gap_frames = gap_us as f64 * self.src_rate / 1e6;
             if gap_frames <= max as f64 {
                 let inc = (target as u32 / 4).max(24);
-                sh.target_frames
-                    .store((target as u32 + inc).min(max), Ordering::Relaxed);
+                // 周期性卡顿（如 Wi-Fi 每 0.5s 卡一次）：直接加到刚好盖住最长的那次，
+                // 而不是每断一次加 25%、断好几次才够。
+                let cover = sh.stall_cover_frames(self.src_rate);
+                let want = (target as u32 + inc).max(if cover <= max { cover } else { 0 });
+                sh.target_frames.store(want.min(max), Ordering::Relaxed);
             }
         }
     }
@@ -555,10 +619,15 @@ impl Playout {
             if self.stable_secs > 8.0 {
                 self.stable_secs = 0.0;
                 let min = sh.min_target_frames.load(Ordering::Relaxed);
+                let max = sh.max_target_frames.load(Ordering::Relaxed);
+                // 周期性卡顿还在（近 30 秒内）且上限盖得住：不回落到盖不住它的水平，
+                // 否则每回落一次就断一次。卡顿消失 30 秒后才恢复正常回落。
+                let cover = sh.stall_cover_frames(self.src_rate);
+                let floor = if cover <= max { min.max(cover) } else { min };
                 let t = target as u32;
                 let dec = (t / 16).max(8);
                 sh.target_frames
-                    .store(t.saturating_sub(dec).max(min), Ordering::Relaxed);
+                    .store(t.saturating_sub(dec).max(floor), Ordering::Relaxed);
             }
         }
     }
@@ -794,6 +863,23 @@ mod tests {
         adaptive: bool,
         skew_ppm: f64,
     ) -> (f64, u64, u64, f32) {
+        let (a, u, n, ppm, _) = stall_sim_full(pkt_frames, pkt_period_us, render_frames, end, target, adaptive, skew_ppm, f64::MAX, 0.0);
+        (a, u, n, ppm)
+    }
+
+    /// 完整版：卡顿只持续到 `stall_end`（µs），并且只统计 `count_from` 之后的欠载；返回共享状态供检查。
+    #[allow(clippy::too_many_arguments)]
+    fn stall_sim_full(
+        pkt_frames: usize,
+        pkt_period_us: u64,
+        render_frames: usize,
+        end: f64,
+        target: u32,
+        adaptive: bool,
+        skew_ppm: f64,
+        stall_end: f64,
+        count_from: f64,
+    ) -> (f64, u64, u64, f32, Arc<JitterShared>) {
         let (mut prod, cons) = rtrb::RingBuffer::new(48000);
         let shared = JitterShared::new(target, adaptive, 1.0);
         let mut p = Playout::new(cons, shared.clone(), 48000, 48000, 1, 1);
@@ -810,8 +896,9 @@ mod tests {
         // 每 500ms 中的 [200ms, 270ms) 卡住
         let arrive = |s: u64| {
             let k = s % 500_000;
-            if (200_000..270_000).contains(&k) { s - k + 270_000 } else { s }
+            if (s as f64) < stall_end && (200_000..270_000).contains(&k) { s - k + 270_000 } else { s }
         };
+        let mut under_base = None;
         while t < end {
             while (next_send as f64) <= t {
                 let a = arrive(next_send);
@@ -829,13 +916,18 @@ mod tests {
             if std::env::var("SDBG").is_ok() && shared.underruns.load(Ordering::Relaxed) != u_before {
                 eprintln!("欠载 @ {:.1}ms（周期内 {:.1}ms） target={}", t / 1000.0, (t % 500_000.0) / 1000.0, shared.target_frames.load(Ordering::Relaxed));
             }
+            if under_base.is_none() && t >= count_from {
+                under_base = Some(shared.underruns.load(Ordering::Relaxed));
+            }
             if t > 3_000_000.0 && !p.priming {
                 sum += shared.fill_frames.load(Ordering::Relaxed) as f64;
                 n += 1.0;
             }
             t += render_us;
         }
-        (sum / n / 48.0, shared.underruns.load(Ordering::Relaxed), (end / 500_000.0) as u64, shared.drift_ppm())
+        let under = shared.underruns.load(Ordering::Relaxed) - under_base.unwrap_or(0);
+        let stalls = (end.min(stall_end) / 500_000.0) as u64;
+        (sum / n / 48.0, under, stalls, shared.drift_ppm(), shared)
     }
 
     /// Mac 发（2ms 一包）→ Windows 收（480 帧回调）。补到的积压不是"正常突发"，不能拿来抬高突发余量，
@@ -889,6 +981,37 @@ mod tests {
                 assert!(avg_ms < 17.0, "平均水位 {avg_ms:.1}ms");
             }
         }
+    }
+
+    /// 「稳定」档（15ms 起、上限 120ms）遇到每 0.5s 一次的 70ms 卡顿：攒够 3 次卡顿后一次性加到
+    /// 盖住它，之后不再断音（修正前每断一次只加 25%，并且每 8 秒回落一次又断）。
+    #[test]
+    fn stable_preset_covers_periodic_stalls() {
+        for (pkt, period, render) in [(480, 10_000, 32), (96, 2000, 480)] {
+            let (avg_ms, under_late, _, _, sh) =
+                stall_sim_full(pkt, period, render, 60_000_000.0, 720, true, 0.0, f64::MAX, 5_000_000.0);
+            let tgt_ms = sh.target_frames.load(Ordering::Relaxed) as f64 / 48.0;
+            let all = sh.underruns.load(Ordering::Relaxed);
+            eprintln!("[stable {pkt}/{render}] 欠载 共 {all}，5 秒后 {under_late}；目标 {tgt_ms:.1}ms 平均水位 {avg_ms:.1}ms");
+            assert!(all <= 6, "前几秒最多断几次：{all}");
+            assert_eq!(under_late, 0, "盖住之后不该再断");
+            assert!((70.0..100.0).contains(&tgt_ms), "目标 {tgt_ms:.1}ms");
+            assert_eq!(sh.stall_count.load(Ordering::Relaxed), 60);
+        }
+    }
+
+    /// 卡顿只持续 20 秒：消失 30 秒后统计清零，缓冲恢复按原来的速度回落。
+    /// 「低延迟」档（上限 16ms）盖不住 70ms 的卡顿，不会因为统计到卡顿就加缓冲。
+    #[test]
+    fn stall_floor_lifts_after_stalls_stop_and_low_preset_is_unaffected() {
+        let (_, _, _, _, sh) = stall_sim_full(480, 10_000, 32, 100_000_000.0, 720, true, 0.0, 20_000_000.0, 0.0);
+        assert_eq!(sh.stall_count.load(Ordering::Relaxed), 0);
+        let tgt_ms = sh.target_frames.load(Ordering::Relaxed) as f64 / 48.0;
+        eprintln!("[stall-stop] 卡顿停止 80 秒后目标 {tgt_ms:.1}ms");
+        assert!(tgt_ms < 70.0, "卡顿消失后应开始回落：{tgt_ms:.1}ms");
+        let (_, _, _, _, sh) = stall_sim_full(480, 10_000, 32, 30_000_000.0, 96, true, 0.0, f64::MAX, 0.0);
+        let tgt_ms = sh.target_frames.load(Ordering::Relaxed) as f64 / 48.0;
+        assert!(tgt_ms <= 16.0, "低延迟档不该超过上限：{tgt_ms:.1}ms");
     }
 
     /// Windows 发（每 10ms 一次性 480 帧）→ Mac 收（32 帧回调），同样的 Wi-Fi 卡顿。

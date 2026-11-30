@@ -1188,16 +1188,21 @@ impl App {
                     "{loss:.1}% packet loss in the last 10 s: unstable network. Use a wired connection or the Balanced preset"
                 )));
             }
-            if unders > 0 {
+            let stall = crate::receiver::stall_advice(st, j);
+            if let Some(a) = &stall {
+                // 盖住了只是说明延迟为什么高；盖不住会持续断音，是警告
+                v.push((if a.covered { Level::Info } else { Level::Warn }, a.message()));
+            } else if unders > 0 {
                 let tgt = j.target_frames.load(Ordering::Relaxed) as f64 * 1000.0
                     / st.src_rate.load(Ordering::Relaxed).max(1) as f64;
                 v.push((Level::Warn, tf!(
-                    "近 10 秒断音 {unders} 次，抖动缓冲已自动加大到 {tgt:.1} ms",
-                    "{unders} dropout(s) in the last 10 s; jitter buffer auto-increased to {tgt:.1} ms"
+                    "近 10 秒断音 {unders} 次，抖动缓冲现在是 {tgt:.1} ms",
+                    "{unders} dropout(s) in the last 10 s; jitter buffer is now {tgt:.1} ms"
                 )));
             }
             let avg = st.est_avg_us.load(Ordering::Relaxed) as f64 / 1000.0;
-            if avg > 30.0 {
+            // 卡顿提示已经解释了延迟为什么高，不重复
+            if avg > 30.0 && stall.is_none() {
                 v.push((Level::Warn, tf!(
                     "延迟偏高（平均 {avg:.0} ms）：检查是否开了 AI 降噪、网络是否为 Wi-Fi",
                     "High latency (avg {avg:.0} ms): check whether AI noise suppression is on or the network is Wi-Fi"

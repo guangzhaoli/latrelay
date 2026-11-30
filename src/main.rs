@@ -364,7 +364,7 @@ fn print_recv_stats(r: &Receiver) {
     let est = lat.total();
     let err = st.last_error.lock().unwrap().clone().unwrap_or_default();
     println!(
-        "{} {} | RTT {:.2}ms 抖动 {:.2}ms | 缓冲 {:.1}/{:.1}ms | 输出 {:.2}ms 回调 {}帧/{:.2}ms | 估计端到端 {:.1}ms（发送 {:.1} 网络 {:.2} 缓冲 {:.1}）| 丢 {} 迟 {} 欠载 {} xrun {} 中断 {} 网络滞留最大 {:.1}ms 漂移 {:+.0}ppm {}",
+        "{} {} | RTT {:.2}ms 抖动 {:.2}ms | 缓冲 {:.1}/{:.1}ms | 输出 {:.2}ms 回调 {}帧/{:.2}ms | 估计端到端 {:.1}ms（发送 {:.1} 网络 {:.2} 缓冲 {:.1}）| 丢 {} 迟 {} 欠载 {} xrun {} 中断 {} 网络滞留最大 {:.1}ms 卡顿 {}次/30s（最长 {:.0}ms） 漂移 {:+.0}ppm {}",
         st.state().label(),
         st.sender_name.lock().unwrap(),
         rtt,
@@ -384,11 +384,29 @@ fn print_recv_stats(r: &Receiver) {
         st.device_xruns.load(Ordering::Relaxed),
         j.stream_gaps.load(Ordering::Relaxed),
         j.max_hold_us.swap(0, Ordering::Relaxed) as f64 / 1000.0,
+        j.stall_count.load(Ordering::Relaxed),
+        j.stall_peak_us.load(Ordering::Relaxed) as f64 / 1000.0,
         j.drift_ppm(),
         err,
     );
     if let Some(e) = st.engine.lock().unwrap().as_ref() {
         println!("  Windows 音频引擎：{e}");
+    }
+    // 周期性卡顿：状态变化时提示一次（不是每秒都打印）
+    {
+        use std::sync::atomic::AtomicU8;
+        static LAST: AtomicU8 = AtomicU8::new(0);
+        let adv = receiver::stall_advice(st, j);
+        let now = match &adv {
+            None => 0,
+            Some(a) if a.covered => 1,
+            Some(_) => 2,
+        };
+        if LAST.swap(now, Ordering::Relaxed) != now
+            && let Some(a) = adv
+        {
+            println!("  提示：{}", a.message());
+        }
     }
 }
 

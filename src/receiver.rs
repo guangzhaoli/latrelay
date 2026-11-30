@@ -144,6 +144,69 @@ impl Latency {
 }
 
 /// 当前的延迟分解。水位是在回调消耗之前测的，其中本次回调要取走的那部分平均只等待半个回调周期。
+/// Wi-Fi 周期性卡顿的诊断（界面提示和命令行共用）。
+pub struct StallAdvice {
+    /// 近 30 秒超过 20ms 的卡顿次数、最长一次（毫秒）
+    pub count: u32,
+    pub peak_ms: f64,
+    /// 当前缓冲（自适应时按上限算）能不能盖住
+    pub covered: bool,
+    pub target_ms: f64,
+    pub limit_ms: f64,
+}
+
+/// 近 30 秒卡顿达到这么多次才提示（约每 5 秒一次）。
+pub const STALL_ADVICE_MIN: u32 = 6;
+/// 「稳定」档的缓冲上限（15ms × 8）：超过它的卡顿加缓冲也盖不住。
+const STABLE_LIMIT_MS: f64 = 120.0;
+
+pub fn stall_advice(st: &ReceiverStats, j: &JitterShared) -> Option<StallAdvice> {
+    let count = j.stall_count.load(Ordering::Relaxed);
+    if count < STALL_ADVICE_MIN {
+        return None;
+    }
+    let rate = st.src_rate.load(Ordering::Relaxed).max(1) as f64;
+    let ms = |f: u32| f as f64 * 1000.0 / rate;
+    let peak_ms = j.stall_peak_us.load(Ordering::Relaxed) as f64 / 1000.0;
+    let target_ms = ms(j.target_frames.load(Ordering::Relaxed));
+    let adaptive = j.mode_adaptive.load(Ordering::Relaxed) != 0;
+    let limit_ms = if adaptive { ms(j.max_target_frames.load(Ordering::Relaxed)) } else { target_ms };
+    let need = j.stall_cover_frames(rate);
+    let covered = if adaptive { need <= j.max_target_frames.load(Ordering::Relaxed) } else { peak_ms <= target_ms };
+    Some(StallAdvice { count, peak_ms, covered, target_ms, limit_ms })
+}
+
+impl StallAdvice {
+    pub fn message(&self) -> String {
+        let (n, p, t, lim) = (self.count, self.peak_ms, self.target_ms, self.limit_ms);
+        let head = tf!(
+            "Wi-Fi 周期性卡顿：近 30 秒 {n} 次，最长 {p:.0} ms。",
+            "Periodic Wi-Fi stalls: {n} in the last 30 s, longest {p:.0} ms. "
+        );
+        let body = if self.covered {
+            tf!(
+                "缓冲已加到 {t:.0} ms 来盖住它，所以延迟比平时高。",
+                "The buffer is now {t:.0} ms to ride them out, so latency is higher than usual. "
+            )
+        } else if p * 1.15 + 1.0 <= STABLE_LIMIT_MS {
+            tf!(
+                "当前缓冲上限 {lim:.0} ms 盖不住，每次卡顿都会断音；不想断音可以切到「稳定（抗 Wi-Fi 卡顿）」档（延迟会多约 {p:.0} ms）。",
+                "The current buffer limit ({lim:.0} ms) can't cover them, so each stall drops out. To avoid dropouts, switch to the Stable (Wi-Fi stalls) preset (adds about {p:.0} ms). "
+            )
+        } else {
+            tf!(
+                "卡顿太长，加缓冲也盖不住，建议用有线网络。",
+                "The stalls are too long to buffer through; use a wired connection. "
+            )
+        };
+        let fix = tr(
+            "如果某一端是用 Wi-Fi 的 Mac，这通常是 AWDL（隔空投送 / 接力 / 随航）造成的：在那台 Mac 的终端执行 sudo ifconfig awdl0 down 可临时关闭（重启或执行 sudo ifconfig awdl0 up 恢复）。",
+            "If either end is a Mac on Wi-Fi, this is usually AWDL (AirDrop / Handoff / Sidecar): run sudo ifconfig awdl0 down in Terminal on that Mac to turn it off until restart (sudo ifconfig awdl0 up restores it).",
+        );
+        format!("{head}{body}{fix}")
+    }
+}
+
 pub fn latency(st: &ReceiverStats, j: &JitterShared) -> Latency {
     let src_rate = st.src_rate.load(Ordering::Relaxed).max(1) as f64;
     let dst_rate = st.dst_rate.load(Ordering::Relaxed).max(1) as f64;

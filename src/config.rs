@@ -16,7 +16,7 @@ pub enum LatencyPreset {
     Low,
     /// 5ms 起步、自适应：一般 Wi-Fi
     Balanced,
-    /// 15ms 起步、自适应：差的 Wi-Fi
+    /// 15ms 起步、自适应、上限 120ms：差的 Wi-Fi，或周期性卡顿的 Wi-Fi（会把缓冲加到刚好盖住卡顿）
     Stable,
     /// 用户手动指定、固定不变
     Custom,
@@ -28,7 +28,7 @@ impl LatencyPreset {
             LatencyPreset::Extreme => tr("极限（有线）", "Extreme (wired)"),
             LatencyPreset::Low => tr("低延迟", "Low latency"),
             LatencyPreset::Balanced => tr("均衡（Wi-Fi）", "Balanced (Wi-Fi)"),
-            LatencyPreset::Stable => tr("稳定", "Stable"),
+            LatencyPreset::Stable => tr("稳定（抗 Wi-Fi 卡顿）", "Stable (Wi-Fi stalls)"),
             LatencyPreset::Custom => tr("自定义（固定）", "Custom (fixed)"),
         }
     }
@@ -68,8 +68,8 @@ impl LatencyPreset {
                 "Typical Wi-Fi. 64-frame device buffer, jitter buffer from 5 ms",
             ),
             LatencyPreset::Stable => tr(
-                "信号差的 Wi-Fi 或老电脑。设备缓冲 128 帧，抖动缓冲从 15ms 起",
-                "Weak Wi-Fi or older PC. 128-frame device buffer, jitter buffer from 15 ms",
+                "Wi-Fi 周期性卡顿、信号差或老电脑时用。设备缓冲 128 帧，抖动缓冲从 15ms 起，检测到周期性卡顿时直接加到刚好盖住它（最多 120ms），不再每次都断音",
+                "Periodic Wi-Fi stalls, weak Wi-Fi or older PC. 128-frame device buffer, jitter buffer from 15 ms; on periodic stalls it jumps straight to just cover them (up to 120 ms) instead of dropping out every time",
             ),
             LatencyPreset::Custom => tr(
                 "在「高级」里手动设置缓冲，抖动缓冲固定不自适应",
