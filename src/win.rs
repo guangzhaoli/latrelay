@@ -97,7 +97,7 @@ pub fn keep_engine_alive(device_name: Option<String>, minimize: bool) -> Result<
     }
 }
 
-unsafe fn friendly_name(dev: &IMMDevice) -> Option<String> {
+pub(crate) unsafe fn friendly_name(dev: &IMMDevice) -> Option<String> {
     let store = dev.OpenPropertyStore(STGM_READ).ok()?;
     let key = &DEVPKEY_Device_FriendlyName as *const _ as *const PROPERTYKEY;
     let mut pv = store.GetValue(key).ok()?;
@@ -112,7 +112,7 @@ unsafe fn friendly_name(dev: &IMMDevice) -> Option<String> {
     out
 }
 
-unsafe fn find_render_device(
+pub(crate) unsafe fn find_render_device(
     en: &IMMDeviceEnumerator,
     name: Option<&str>,
 ) -> Result<(IMMDevice, String), String> {
@@ -208,7 +208,15 @@ unsafe fn run_silent_stream(
                 fmt,
                 None,
             )
-            .map_err(|e| tf!("静音保活流初始化失败：{e}（之前：{last}）", "Silent keep-alive stream init failed: {e} (before: {last})"))?;
+            .map_err(|e| {
+                let raw = e.to_string();
+                let e = crate::audio::humanize_os_error(&raw);
+                if raw == last {
+                    tf!("静音保活流初始化失败：{e}", "Silent keep-alive stream init failed: {e}")
+                } else {
+                    tf!("静音保活流初始化失败：{e}（之前：{last}）", "Silent keep-alive stream init failed: {e} (before: {last})")
+                }
+            })?;
         Ok((default_p, rate, crate::i18n::tr("仅保活（IAudioClient3 不可用）", "keep-alive only (IAudioClient3 unavailable)").into()))
     })();
     CoTaskMemFree(Some(fmt as *const _));

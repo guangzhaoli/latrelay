@@ -186,12 +186,25 @@ fn open_with_fallback<E: std::fmt::Display>(
         match build(config) {
             Ok(stream) => return Ok(OpenedStream { stream, config }),
             Err(e) => {
-                log::warn(&format!("{fail_prefix}（缓冲 {bs:?}）{e}"));
+                log::warn(&format!("{fail_prefix}（缓冲 {bs:?}）{}", humanize_os_error(&e.to_string())));
                 last_err = Some(e);
             }
         }
     }
-    Err(anyhow!("{fail_prefix}{}", last_err.map(|e| e.to_string()).unwrap_or_default()))
+    Err(anyhow!("{fail_prefix}{}", last_err.map(|e| humanize_os_error(&e.to_string())).unwrap_or_default()))
+}
+
+/// cpal 在 Windows 上对 AUDCLNT 错误只给出 "OS Error -2004287478 (FormatMessageW() returned error 317)"
+/// 这种看不懂的文字；把常见的几个换成人话（保留原始码，方便查）。
+pub fn humanize_os_error(s: &str) -> String {
+    // AUDCLNT_E_DEVICE_IN_USE = 0x8889000A = -2004287478
+    if s.contains("-2004287478") || s.contains("0x8889000A") {
+        return tf!(
+            "设备正被其他程序独占使用（AUDCLNT_E_DEVICE_IN_USE），关掉占用它的程序或换个输出设备",
+            "The device is in exclusive use by another app (AUDCLNT_E_DEVICE_IN_USE); close that app or pick another output"
+        );
+    }
+    s.to_string()
 }
 
 /// 打开采集流。`loopback = true` 时 `device` 应为播放设备（cpal 会自动启用回环：

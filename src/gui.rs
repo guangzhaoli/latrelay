@@ -1111,9 +1111,21 @@ impl App {
                 if cfg!(windows) {
                     ui.label("Windows");
                     ui.add_enabled_ui(!running, |ui| {
-                        if ui.checkbox(&mut self.cfg.receiver.win_lowlat, tr("最小音频引擎周期", "Minimum audio engine period")).changed() {
-                            self.dirty = true;
-                        }
+                        ui.vertical(|ui| {
+                            if ui.checkbox(&mut self.cfg.receiver.win_lowlat, tr("最小音频引擎周期", "Minimum audio engine period")).changed() {
+                                self.dirty = true;
+                            }
+                            if ui
+                                .checkbox(&mut self.cfg.receiver.win_exclusive, tr("独占模式输出（周期约 3ms）", "Exclusive-mode output (~3 ms period)"))
+                                .on_hover_text(tr(
+                                    "绕过 Windows 混音引擎直接写声卡，输出延迟比共享模式少约 5ms。\n占用期间其他程序（游戏、Discord）不能在这个设备上出声，\n所以只建议给 LatRelay 单独用一个输出设备时开启。打不开时会自动改用共享模式。",
+                                    "Writes straight to the device, bypassing the Windows mixer: about 5 ms less output latency than shared mode.\nWhile held, other apps (games, Discord) cannot play on this device,\nso only enable it when LatRelay has an output device to itself. Falls back to shared mode if it cannot open.",
+                                ))
+                                .changed()
+                            {
+                                self.dirty = true;
+                            }
+                        });
                     });
                     ui.end_row();
                 }

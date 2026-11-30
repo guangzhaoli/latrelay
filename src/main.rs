@@ -19,6 +19,8 @@ mod update;
 mod util;
 mod voice;
 #[cfg(windows)]
+mod wasapi;
+#[cfg(windows)]
 mod win;
 
 use clap::{Parser, Subcommand};
@@ -44,6 +46,10 @@ struct Cli {
 enum Cmd {
     /// 列出音频设备
     Devices,
+    /// Windows：探测各播放设备的独占模式能力（最小周期、支持的格式）
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WinProbe,
     /// 搜索局域网内的发送端
     Discover {
         #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
@@ -164,6 +170,9 @@ struct RecvArgs {
     pin: u32,
     #[arg(long)]
     no_lowlat: bool,
+    /// Windows：独占模式输出（绕过系统混音，周期约 3ms；占用期间其他程序不能在这个设备上出声）
+    #[arg(long)]
+    exclusive: bool,
     #[arg(long, short)]
     quiet: bool,
 }
@@ -180,6 +189,13 @@ fn main() {
         None => gui::run(cli.minimized),
         Some(Cmd::Devices) => {
             cmd_devices();
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Cmd::WinProbe) => {
+            for l in wasapi::probe_exclusive() {
+                println!("{l}");
+            }
             Ok(())
         }
         Some(Cmd::Discover { port }) => {
@@ -327,6 +343,7 @@ fn recv_cfg(a: &RecvArgs, server: String) -> ReceiverConfig {
         gain_db: a.gain_db,
         pin: a.pin,
         win_lowlat: !a.no_lowlat,
+        win_exclusive: a.exclusive,
         no_output: false,
     }
 }

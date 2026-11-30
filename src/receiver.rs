@@ -36,6 +36,8 @@ pub struct ReceiverConfig {
     pub pin: u32,
     /// Windows：在输出设备上把音频引擎周期压到最小。
     pub win_lowlat: bool,
+    /// Windows：独占模式输出（绕过混音引擎，周期可到 3ms；占用期间其他程序不能在这个设备上出声）。
+    pub win_exclusive: bool,
     /// 不打开输出设备，只收包做统计（回声测试用）。
     #[serde(skip)]
     pub no_output: bool,
@@ -52,6 +54,7 @@ impl Default for ReceiverConfig {
             gain_db: 0.0,
             pin: 0,
             win_lowlat: true,
+            win_exclusive: false,
             no_output: false,
         }
     }
@@ -307,9 +310,16 @@ struct Pipeline {
     ch: usize,
     failed: Arc<AtomicBool>,
     default_name: Option<String>,
-    _stream: cpal::Stream,
+    _stream: OutputStream,
     #[cfg(windows)]
     _engine: Option<crate::win::EnginePeriodGuard>,
+}
+
+/// 实际在用的输出流：cpal（共享模式）或 Windows 独占模式。Drop 即关闭。
+enum OutputStream {
+    Cpal(#[allow(dead_code)] cpal::Stream),
+    #[cfg(windows)]
+    Exclusive(#[allow(dead_code)] crate::wasapi::ExclusiveOutput),
 }
 
 fn build_pipeline(
@@ -323,7 +333,7 @@ fn build_pipeline(
     let dev_name = audio::device_name(&device);
     // Windows：先撑起最小引擎周期，再打开 cpal 流。
     #[cfg(windows)]
-    let engine = if cfg.win_lowlat {
+    let engine = if cfg.win_lowlat && !cfg.win_exclusive {
         let target = Some(dev_name.clone());
         match crate::win::keep_engine_alive(target, true) {
             Ok(g) => {
@@ -350,36 +360,84 @@ fn build_pipeline(
     jitter.target_frames.store(min_t, Ordering::Relaxed);
 
     let failed = Arc::new(AtomicBool::new(false));
+    // 每次（重新）打开输出流时建一个新的播放器；返回的渲染函数收 (输出缓冲, 输出延迟 µs)。
+    // cpal 和 Windows 独占两条路径共用它。
+    let make_render = |dst_rate: u32, dst_ch: usize, prod_slot: &RefCell<Option<rtrb::Producer<f32>>>| {
+        let (prod, cons) = rtrb::RingBuffer::new(cap);
+        *prod_slot.borrow_mut() = Some(prod);
+        let mut playout = Playout::new(cons, jitter.clone(), rate, dst_rate, ch, dst_ch);
+        let js = jitter.clone();
+        let mut last_cb = 0u64;
+        move |buf: &mut [f32], lat: u32| {
+            let now = protocol::now_us();
+            js.callback_frames.store((buf.len() / dst_ch) as u32, Ordering::Relaxed);
+            let interval = if last_cb != 0 { (now - last_cb) as u32 } else { 0 };
+            if interval != 0 {
+                js.callback_interval_us.store(interval, Ordering::Relaxed);
+            }
+            last_cb = now;
+            // Windows 共享模式下 cpal 报的输出延迟按整个共享缓冲算（实测约 32ms），
+            // 但本机回声实测整个往返才 23–30ms，放不下这么长的排队：按一个回调周期（≈ 引擎周期）估算。
+            // u32::MAX = 调用方不提供（独占模式下由渲染线程按实测排队深度单独写入）
+            #[cfg(windows)]
+            let lat = if interval != 0 && lat != u32::MAX { lat.min(interval) } else { lat };
+            if lat != u32::MAX {
+                js.output_latency_us.store(lat, Ordering::Relaxed);
+            }
+            playout.render_at(buf, now);
+            // 本机发送端开了回声消除时，把实际播放的声音作为参考交给它（否则只是一次原子读）
+            crate::voice::bus().write_interleaved(dst_rate, buf, dst_ch);
+        }
+    };
+
+    #[cfg(windows)]
+    if cfg.win_exclusive {
+        match open_exclusive_output(cfg, rate, &dev_name, jitter, stats, &failed, &make_render, &prod_slot) {
+            Ok(out) => {
+                stats.dst_rate.store(out.info.rate, Ordering::Relaxed);
+                stats.dst_ch.store(out.info.ch as u32, Ordering::Relaxed);
+                *stats.engine.lock().unwrap() = Some(out.info.describe());
+                *stats.output_device.lock().unwrap() = dev_name.clone();
+                let prod = prod_slot.into_inner().ok_or_else(|| {
+                    anyhow::anyhow!("{}", tr("内部错误：环形缓冲未创建", "Internal error: ring buffer not created"))
+                })?;
+                return Ok(Pipeline {
+                    prod,
+                    rate,
+                    ch,
+                    failed,
+                    default_name: if cfg.output.is_none() { Some(dev_name) } else { None },
+                    _stream: OutputStream::Exclusive(out),
+                    _engine: None,
+                });
+            }
+            Err(e) => {
+                // 退回共享模式，并写明实际用的模式
+                eprintln!("{}", tf!("独占模式不可用：{e}；改用共享模式", "Exclusive mode unavailable: {e}; using shared mode"));
+                *stats.engine.lock().unwrap() =
+                    Some(tf!("独占模式不可用（{e}），已改用共享模式", "Exclusive mode unavailable ({e}); using shared mode"));
+            }
+        }
+    }
+    #[cfg(windows)]
+    let engine = if cfg.win_exclusive && engine.is_none() && cfg.win_lowlat {
+        // 独占失败退回共享：补上引擎周期保活
+        crate::win::keep_engine_alive(Some(dev_name.clone()), true).ok()
+    } else {
+        engine
+    };
+
     let f2 = failed.clone();
     let st2 = stats.clone();
     let opened = audio::open_output(
         &device,
         cfg.buffer_frames,
         |dst_rate, dst_ch| {
-            let (prod, cons) = rtrb::RingBuffer::new(cap);
-            *prod_slot.borrow_mut() = Some(prod);
-            let mut playout = Playout::new(cons, jitter.clone(), rate, dst_rate, ch, dst_ch);
-            let js = jitter.clone();
-            let mut last_cb = 0u64;
+            let mut cb = make_render(dst_rate, dst_ch, &prod_slot);
             move |buf: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                let now = protocol::now_us();
                 let ts = info.timestamp();
                 let lat = ts.playback.saturating_duration_since(ts.callback).as_micros() as u32;
-                js.callback_frames
-                    .store((buf.len() / dst_ch) as u32, Ordering::Relaxed);
-                let interval = if last_cb != 0 { (now - last_cb) as u32 } else { 0 };
-                if interval != 0 {
-                    js.callback_interval_us.store(interval, Ordering::Relaxed);
-                }
-                last_cb = now;
-                // Windows 共享模式下 cpal 报的输出延迟按整个共享缓冲算（实测约 32ms），
-                // 但本机回声实测整个往返才 23–30ms，放不下这么长的排队：按一个回调周期（≈ 引擎周期）估算。
-                #[cfg(windows)]
-                let lat = if interval != 0 { lat.min(interval) } else { lat };
-                js.output_latency_us.store(lat, Ordering::Relaxed);
-                playout.render_at(buf, now);
-                // 本机发送端开了回声消除时，把实际播放的声音作为参考交给它（否则只是一次原子读）
-                crate::voice::bus().write_interleaved(dst_rate, buf, dst_ch);
+                cb(buf, lat);
             }
         },
         move |e| {
@@ -405,10 +463,80 @@ fn build_pipeline(
         ch,
         failed,
         default_name: if cfg.output.is_none() { Some(dev_name) } else { None },
-        _stream: opened.stream,
+        _stream: OutputStream::Cpal(opened.stream),
         #[cfg(windows)]
         _engine: engine,
     })
+}
+
+/// Windows 独占模式输出：渲染线程里建播放器；晚唤醒计为 xrun，设备错误置 `failed`（触发重建），
+/// 输出延迟用实测的驱动排队深度（写入位置 − 播放位置）。
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn open_exclusive_output<F, R>(
+    cfg: &ReceiverConfig,
+    rate: u32,
+    dev_name: &str,
+    jitter: &Arc<JitterShared>,
+    stats: &Arc<ReceiverStats>,
+    failed: &Arc<AtomicBool>,
+    make_render: &F,
+    prod_slot: &RefCell<Option<rtrb::Producer<f32>>>,
+) -> std::result::Result<crate::wasapi::ExclusiveOutput, String>
+where
+    F: Fn(u32, usize, &RefCell<Option<rtrb::Producer<f32>>>) -> R,
+    R: FnMut(&mut [f32], u32) + Send + 'static,
+{
+    use crate::wasapi::ExclusiveEvent;
+    // 渲染函数要在调用线程上建好（它要往 prod_slot 里放生产端），再整个交给渲染线程。
+    // 设备格式要打开后才知道，所以先按"设备混音格式"探一次……为简单起见：先用源采样率 / 2 声道建，
+    // 若设备实际格式不同，渲染线程里会收到不同的 (rate, ch)，这里用通道把它们传回来重建。
+    let _ = (cfg, dev_name);
+    let (fmt_tx, fmt_rx) = std::sync::mpsc::channel::<(u32, usize)>();
+    let (cb_tx, cb_rx) = std::sync::mpsc::channel::<R>();
+    let js = jitter.clone();
+    let st = stats.clone();
+    let f2 = failed.clone();
+    // 用 cpal 已经按子串解析出的完整设备名（和 keep_engine_alive 一致），
+    // 否则 "--output Realtek" 这种简写在 WASAPI 侧按全名匹配会找不到。
+    let name = Some(dev_name.to_string());
+    let handle = std::thread::spawn(move || {
+        crate::wasapi::open_exclusive(
+            name,
+            rate,
+            move |r, c| {
+                let _ = fmt_tx.send((r, c));
+                let mut cb = cb_rx.recv().ok();
+                move |buf: &mut [f32]| match cb.as_mut() {
+                    Some(cb) => cb(buf, u32::MAX),
+                    None => buf.fill(0.0),
+                }
+            },
+            move |ev| match ev {
+                ExclusiveEvent::Late => {
+                    st.device_xruns.fetch_add(1, Ordering::Relaxed);
+                }
+                ExclusiveEvent::Fatal(e) => {
+                    st.set_error(tf!("播放设备错误：{e}", "Playback device error: {e}"));
+                    f2.store(true, Ordering::Relaxed);
+                }
+                ExclusiveEvent::QueueDepth(us) => {
+                    js.output_latency_us.store(us, Ordering::Relaxed);
+                }
+            },
+        )
+    });
+    // 渲染线程选好格式后告诉我们 (rate, ch)：在这里建播放器（放好生产端），再把渲染函数送过去
+    match fmt_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok((r, c)) => {
+            let cb = make_render(r, c, prod_slot);
+            let _ = cb_tx.send(cb);
+        }
+        Err(_) => {
+            drop(cb_tx);
+        }
+    }
+    handle.join().map_err(|_| "exclusive thread panicked".to_string())?
 }
 
 /// 打开输出设备迟迟不返回时的提示。
