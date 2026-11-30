@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod icon;
 mod audio;
 mod autostart;
 #[cfg(target_os = "macos")]
