@@ -2,7 +2,8 @@
 //!
 //! 共享模式下声音要经过系统混音引擎，延迟下限是引擎周期（这台电脑上所有设备都是 10 ms）。
 //! 独占模式绕过混音引擎、直接把数据交给驱动，周期可以低到设备支持的最小值（常见 2–3 ms）。
-//! 代价：占用期间其他程序无法在这个设备上出声，回环采集（发送"系统声音"）也只能拿到静音。
+//! 代价：占用期间其他程序无法在这个设备上出声，对这个设备的回环采集（发送"系统声音"）也打不开
+//! （AUDCLNT_E_DEVICE_IN_USE，已实测）。
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -18,44 +19,10 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFre
 
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
-/// 设备端的采样格式。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SampleKind {
-    F32,
-    /// 32 位容器，有效位数 32 或 24（高位对齐）
-    I32 { valid: u16 },
-    I24Packed,
-    I16,
-}
+pub use crate::pcm::{convert_samples, SampleKind};
 
-impl SampleKind {
-    fn container_bits(self) -> u16 {
-        match self {
-            SampleKind::F32 | SampleKind::I32 { .. } => 32,
-            SampleKind::I24Packed => 24,
-            SampleKind::I16 => 16,
-        }
-    }
-    fn valid_bits(self) -> u16 {
-        match self {
-            SampleKind::I32 { valid } => valid,
-            k => k.container_bits(),
-        }
-    }
-    fn subformat(self) -> GUID {
-        if self == SampleKind::F32 { KSDATAFORMAT_SUBTYPE_IEEE_FLOAT } else { KSDATAFORMAT_SUBTYPE_PCM }
-    }
-    pub fn label(self) -> String {
-        match self {
-            SampleKind::F32 => "float32".into(),
-            SampleKind::I32 { valid } => format!("int{valid}/32"),
-            SampleKind::I24Packed => "int24".into(),
-            SampleKind::I16 => "int16".into(),
-        }
-    }
-    /// 优先顺序：高精度在前（独占模式下没有混音引擎做转换，驱动支持什么就只能给什么）。
-    pub const ALL: [SampleKind; 5] =
-        [SampleKind::F32, SampleKind::I32 { valid: 32 }, SampleKind::I32 { valid: 24 }, SampleKind::I24Packed, SampleKind::I16];
+fn subformat(k: SampleKind) -> GUID {
+    if k == SampleKind::F32 { KSDATAFORMAT_SUBTYPE_IEEE_FLOAT } else { KSDATAFORMAT_SUBTYPE_PCM }
 }
 
 pub fn wave_format(rate: u32, ch: u16, kind: SampleKind, mask: u32) -> WAVEFORMATEXTENSIBLE {
@@ -72,7 +39,7 @@ pub fn wave_format(rate: u32, ch: u16, kind: SampleKind, mask: u32) -> WAVEFORMA
         },
         Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: kind.valid_bits() },
         dwChannelMask: mask,
-        SubFormat: kind.subformat(),
+        SubFormat: subformat(kind),
     }
 }
 
@@ -390,24 +357,62 @@ where
         render_client.ReleaseBuffer(n, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32).map_err(|e| e.to_string())?;
         let mut written: u64 = n as u64;
         client.Start().map_err(|e| e.to_string())?;
-        let _ = tx.send(Ok(ExclusiveInfo { device: fname, rate, ch: chn, kind, period_frames: n }));
+        let mut info = Some(ExclusiveInfo { device: fname, rate, ch: chn, kind, period_frames: n });
 
         let period_us = n as u64 * 1_000_000 / rate as u64;
+        // 启动后先写 VALIDATE_US 的静音，确认驱动真的按设备周期唤醒。有的虚拟声卡驱动
+        // （实测 AudioRelay 的 Virtual Speakers）接受 3 ms 周期，实际却每 15 ms 才唤醒一次，
+        // 每次只能补 3 ms 数据，声音全是空洞。这种情况报错，由调用方改用共享模式。
+        // 验证通过前不发 Fatal：调用方还没把这条流当成"已打开"，发了会触发反复重建。
+        const VALIDATE_US: u64 = 300_000;
+        let started = crate::protocol::now_us();
+        let mut wakes = 0u64;
+        let fail = |msg: String, on_event: &mut E, validated: bool| {
+            if validated {
+                on_event(ExclusiveEvent::Fatal(msg.clone()));
+            }
+            msg
+        };
         let mut last_wake = 0u64;
         let mut timeouts = 0u32;
         let (mut depth_sum, mut depth_n, mut depth_t0) = (0u64, 0u64, 0u64);
         while !stop.load(Ordering::Relaxed) {
             if WaitForSingleObject(event, 500) != WAIT_OBJECT_0 {
                 timeouts += 1;
-                if timeouts >= 4 {
-                    let msg = crate::i18n::tr("独占输出 2 秒没有响应", "Exclusive output stopped responding for 2 s").to_string();
-                    on_event(ExclusiveEvent::Fatal(msg.clone()));
-                    return Err(msg);
+                if timeouts >= 4 || info.is_some() {
+                    let msg = crate::i18n::tr("独占输出没有响应", "Exclusive output stopped responding").to_string();
+                    let _ = client.Stop();
+                    return Err(fail(msg, &mut on_event, info.is_none()));
                 }
                 continue;
             }
             timeouts = 0;
             let now = crate::protocol::now_us();
+            if info.is_some() {
+                // 验证阶段：只写静音，不动抖动缓冲
+                wakes += 1;
+                if render_client.GetBuffer(n).is_err() || render_client.ReleaseBuffer(n, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32).is_err() {
+                    let _ = client.Stop();
+                    return Err(crate::i18n::tr("独占输出写入失败", "Exclusive output write failed").into());
+                }
+                written += n as u64;
+                let el = now.saturating_sub(started);
+                if el >= VALIDATE_US {
+                    let avg_us = el / wakes.max(1);
+                    if avg_us > period_us * 3 / 2 {
+                        let _ = client.Stop();
+                        return Err(tf!(
+                            "驱动没有按 {:.2} ms 周期唤醒（实测平均 {:.1} ms 一次），这个设备不适合独占",
+                            "Driver does not wake every {:.2} ms (measured {:.1} ms on average); not usable in exclusive mode",
+                            period_us as f64 / 1000.0,
+                            avg_us as f64 / 1000.0
+                        ));
+                    }
+                    let _ = tx.send(Ok(info.take().unwrap()));
+                }
+                last_wake = now;
+                continue;
+            }
             if last_wake != 0 && now - last_wake > period_us * 3 / 2 {
                 on_event(ExclusiveEvent::Late);
             }
@@ -421,16 +426,13 @@ where
                     } else {
                         e.to_string()
                     };
-                    on_event(ExclusiveEvent::Fatal(msg.clone()));
-                    return Err(msg);
+                    return Err(fail(msg, &mut on_event, true));
                 }
             };
             render(&mut scratch);
             write_samples(&scratch, ptr, n as usize * bytes_per_frame, kind);
             if let Err(e) = render_client.ReleaseBuffer(n, 0) {
-                let msg = e.to_string();
-                on_event(ExclusiveEvent::Fatal(msg.clone()));
-                return Err(msg);
+                return Err(fail(e.to_string(), &mut on_event, true));
             }
             written += n as u64;
             // 真实排队深度：已写入 − 已播放（IAudioClock 位置）
@@ -486,37 +488,3 @@ unsafe fn write_samples(src: &[f32], dst: *mut u8, dst_bytes: usize, kind: Sampl
     convert_samples(src, out, kind);
 }
 
-/// 交错 f32 → 设备格式字节（小端）。单独拆出来便于测试。
-pub fn convert_samples(src: &[f32], out: &mut [u8], kind: SampleKind) {
-    match kind {
-        SampleKind::F32 => {
-            for (s, o) in src.iter().zip(out.chunks_exact_mut(4)) {
-                o.copy_from_slice(&s.to_le_bytes());
-            }
-        }
-        SampleKind::I32 { valid } => {
-            for (s, o) in src.iter().zip(out.chunks_exact_mut(4)) {
-                let c = s.clamp(-1.0, 1.0) as f64;
-                let v: i32 = if valid >= 32 {
-                    (c * 2147483647.0).round() as i32
-                } else {
-                    // 有效位高位对齐，低位补零
-                    ((c * 8388607.0).round() as i32) << 8
-                };
-                o.copy_from_slice(&v.to_le_bytes());
-            }
-        }
-        SampleKind::I24Packed => {
-            for (s, o) in src.iter().zip(out.chunks_exact_mut(3)) {
-                let v = (s.clamp(-1.0, 1.0) as f64 * 8388607.0).round() as i32;
-                o.copy_from_slice(&v.to_le_bytes()[..3]);
-            }
-        }
-        SampleKind::I16 => {
-            for (s, o) in src.iter().zip(out.chunks_exact_mut(2)) {
-                let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                o.copy_from_slice(&v.to_le_bytes());
-            }
-        }
-    }
-}

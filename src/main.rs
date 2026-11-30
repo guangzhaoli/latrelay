@@ -12,6 +12,7 @@ mod jitter;
 mod net;
 mod protocol;
 mod receiver;
+mod pcm;
 mod resample;
 mod sender;
 mod tray;
