@@ -7,7 +7,8 @@
 //! 放到后台的话，提权执行结束时它会被一起结束）：
 //!
 //! - 每秒检查一次，AWDL 又打开了就再关掉（每次都写系统日志 `latrelay-awdl`）；
-//! - LatRelay 进程没了、心跳文件超过 10 秒没更新、或出现停止文件，就退出；
+//! - LatRelay 进程没了、心跳文件超过 10 秒没更新（再等 3 秒复查一次，给睡眠唤醒时
+//!   心跳线程留出追上的时间）、或出现停止文件，就退出；
 //! - 退出时（包括被 TERM / INT / HUP）一定执行 `ifconfig awdl0 up` 恢复。
 //!
 //! 这样无论正常退出、崩溃还是被强杀，AWDL 都会恢复，不会一直关着。
@@ -79,7 +80,9 @@ pub fn guard_command(pid: u32, alive: &str, stop: &str) -> Option<String> {
          /usr/bin/logger -t latrelay-awdl start; n=0; \
          while kill -0 {pid} 2>/dev/null && [ ! -e {stop} ]; do \
          now=$(/bin/date +%s); hb=$(/usr/bin/stat -f %m {alive} 2>/dev/null || echo 0); \
-         [ $((now - hb)) -gt 10 ] && break; \
+         if [ $((now - hb)) -gt 10 ]; then /bin/sleep 3; \
+         now=$(/bin/date +%s); hb=$(/usr/bin/stat -f %m {alive} 2>/dev/null || echo 0); \
+         [ $((now - hb)) -gt 10 ] && break; fi; \
          if {IFCONFIG} awdl0 | /usr/bin/head -1 | /usr/bin/grep -q \"<UP\"; then \
          {IFCONFIG} awdl0 down; n=$((n+1)); /usr/bin/logger -t latrelay-awdl \"down $n\"; fi; \
          /bin/sleep 1; done"
@@ -283,7 +286,7 @@ mod tests {
         let beat = || std::fs::write(&alive, b"x").unwrap();
         let running = || guard_running();
         let wait_gone = |what: &str| {
-            for _ in 0..40 {
+            for _ in 0..70 {
                 if !running() {
                     return;
                 }
@@ -314,11 +317,21 @@ mod tests {
         let _ = child.wait();
         wait_gone("进程退出");
 
-        // 3. 心跳超时（文件 20 秒前更新）
+        // 3. 心跳过期但在宽限期内恢复（模拟睡眠唤醒：守护先醒，心跳线程稍后才写）：守护应继续运行
         let child2 = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let old = std::time::SystemTime::now() - Duration::from_secs(20);
-        std::fs::File::options().write(true).open(&alive).unwrap().set_modified(old).unwrap();
+        let set_old = || {
+            let old = std::time::SystemTime::now() - Duration::from_secs(20);
+            std::fs::File::options().write(true).open(&alive).unwrap().set_modified(old).unwrap();
+        };
+        set_old();
         start(child2.id());
+        std::thread::sleep(Duration::from_millis(1000));
+        beat();
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(running(), "心跳在宽限期内恢复了，守护不该退出");
+
+        // 4. 心跳过期且一直没恢复：宽限期后退出
+        set_old();
         wait_gone("心跳超时");
         let _ = Command::new("/bin/kill").arg(child2.id().to_string()).status();
         let _ = std::fs::remove_dir_all(&dir);
