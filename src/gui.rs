@@ -50,6 +50,10 @@ struct Preview {
     err: bool,
     /// 接收页切到「当作麦克风」（显示提示条）。
     mic: bool,
+    /// 保留托盘图标（默认预览不建托盘）。
+    tray: bool,
+    /// 关闭窗口时隐藏到托盘。
+    close: bool,
 }
 
 impl Preview {
@@ -81,6 +85,8 @@ impl Preview {
                 "recv" => p.recv = val == "1",
                 "err" => p.err = val == "1",
                 "mic" => p.mic = val == "1",
+                "tray" => p.tray = val == "1",
+                "close" => p.close = val == "1",
                 _ => {}
             }
         }
@@ -95,7 +101,7 @@ pub fn run(minimized: bool) -> anyhow::Result<()> {
     let mut cfg = config::load();
     let preview = Preview::from_env();
     if let Some(p) = &preview {
-        cfg.tray = false;
+        cfg.tray = p.tray;
         cfg.start_minimized = false;
         if let Some(l) = p.lang {
             cfg.language = l;
@@ -236,7 +242,8 @@ impl App {
         let mut cfg = config::load();
         cfg.apply_presets();
         if let Some(p) = &preview {
-            cfg.tray = false;
+            cfg.tray = p.tray;
+            cfg.close_to_minimize = p.close;
             cfg.start_minimized = false;
             cfg.update_auto = false;
             cfg.auto_send = p.send;
