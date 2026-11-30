@@ -342,6 +342,11 @@ impl App {
         if app.cfg.auto_connect && !app.cfg.receiver.server.trim().is_empty() {
             app.start_receiver();
         }
+        // 默认启动就关闭 AWDL（AWDL 本来就关着时不弹密码框）
+        #[cfg(target_os = "macos")]
+        if app.cfg.awdl_off && app.preview.is_none() && crate::awdl::is_up() == Some(true) {
+            app.awdl_start(ctx);
+        }
         app
     }
 
@@ -1877,7 +1882,13 @@ impl App {
                             a.started = Some(Instant::now());
                             a.note = None;
                         }
-                        Err(StartError::Cancelled) => a.note = None,
+                        Err(StartError::Cancelled) => {
+                            // 在密码框点了取消：当作不想要，记住，下次启动不再弹
+                            a.note = None;
+                            self.cfg.awdl_off = false;
+                            self.save();
+                            return;
+                        }
                         Err(StartError::Failed(e)) => {
                             a.note = Some((Level::Warn, tf!("没能关闭 AWDL：{e}", "Could not turn off AWDL: {e}")))
                         }
@@ -1911,10 +1922,13 @@ impl App {
         }
         let Some(up) = self.awdl.up else { return };
         k::section(ui, tr("网络", "Network"), "");
+        let mut toggled = None;
+        let pref = self.cfg.awdl_off;
         k::group(ui, |ui| {
             let a = &mut self.awdl;
             let busy = a.pending.is_some();
-            let mut on = a.guard.is_some() || busy;
+            // 设置开着且 AWDL 本来就关着（没必要弹密码框）时也显示为开
+            let mut on = a.guard.is_some() || busy || (pref && !up);
             let status = if busy {
                 tr("等待输入管理员密码…", "Waiting for the administrator password…").to_string()
             } else {
@@ -1924,6 +1938,7 @@ impl App {
                     (true, false) => tr("AWDL 已关闭；退出 LatRelay 后自动恢复。", "AWDL is off; it comes back when LatRelay quits.").into(),
                     (true, true) => tr("正在关闭 AWDL…", "Turning AWDL off…").into(),
                     (false, true) => tr("减少 Wi-Fi 周期性卡顿；AWDL 现在开着。", "Fewer periodic Wi-Fi stalls; AWDL is currently on.").into(),
+                    (false, false) if pref => tr("AWDL 现在是关着的；下次启动时如果开着，LatRelay 会把它关掉。", "AWDL is currently off; LatRelay turns it off at launch if needed.").into(),
                     (false, false) => tr("AWDL 现在是关着的（不是 LatRelay 关的）。", "AWDL is currently off (not by LatRelay).").into(),
                 }
             };
@@ -1931,31 +1946,44 @@ impl App {
             let mut f = k::Form::new();
             f.row_note(ui, tr("LatRelay 运行期间关闭 AWDL", "Turn off AWDL while LatRelay runs"), &status, |ui| {
                 let r = ui.add_enabled_ui(!busy, |ui| k::switch(ui, &mut on)).inner.on_hover_text(tr(
-                    "AWDL 是隔空投送、接力、随航等用的点对点 Wi-Fi，它会周期性切换信道，造成每 0.5 秒左右一次、最长约 70 ms 的卡顿。\n关闭期间隔空投送、无线随航、点对点隔空播放可能用不了，接力 / 通用剪贴板 / 通用控制可能不稳定；普通上网、局域网、蓝牙不受影响。\n需要输入一次管理员密码。LatRelay 退出（包括崩溃）后会自动恢复。",
-                    "AWDL is the peer-to-peer Wi-Fi used by AirDrop, Handoff, Sidecar and more. It hops channels periodically, causing stalls of up to ~70 ms about every 0.5 s.\nWhile it is off, AirDrop, wireless Sidecar and peer-to-peer AirPlay may not work, and Handoff / Universal Clipboard / Universal Control may be unreliable. Normal Wi-Fi, LAN and Bluetooth are unaffected.\nAsks for an administrator password once. Restored automatically when LatRelay quits (even if it crashes).",
+                    "AWDL 是隔空投送、接力、随航等用的点对点 Wi-Fi，它会周期性切换信道，造成每 0.5 秒左右一次、最长约 70 ms 的卡顿。\n关闭期间隔空投送、无线随航、点对点隔空播放可能用不了，接力 / 通用剪贴板 / 通用控制可能不稳定；普通上网、局域网、蓝牙不受影响。\n默认开启：每次启动时如果 AWDL 开着，会要一次管理员密码；在密码框点取消就关掉这个开关。LatRelay 退出（包括崩溃）后会自动恢复。",
+                    "AWDL is the peer-to-peer Wi-Fi used by AirDrop, Handoff, Sidecar and more. It hops channels periodically, causing stalls of up to ~70 ms about every 0.5 s.\nWhile it is off, AirDrop, wireless Sidecar and peer-to-peer AirPlay may not work, and Handoff / Universal Clipboard / Universal Control may be unreliable. Normal Wi-Fi, LAN and Bluetooth are unaffected.\nOn by default: if AWDL is on at launch, LatRelay asks for an administrator password; cancelling turns this switch off. Restored automatically when LatRelay quits (even if it crashes).",
                 ));
                 changed = r.changed();
             });
-            if changed {
-                if on {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::awdl::Guard::start());
-                        ctx.request_repaint();
-                    });
-                    a.pending = Some(rx);
-                    a.note = None;
-                } else {
-                    a.guard = None;
-                    a.polled = None;
+            if changed && !on {
+                if a.guard.take().is_some() {
                     a.restoring = Some(Instant::now());
                 }
+                a.polled = None;
             }
             if let Some((lv, msg)) = a.note.clone() {
                 f.full(ui, |ui| banner(ui, lv, &msg));
             }
+            toggled = changed.then_some(on);
         });
+        if let Some(on) = toggled {
+            self.cfg.awdl_off = on;
+            self.save();
+            if on {
+                self.awdl_start(ui.ctx());
+            }
+        }
+    }
+
+    /// 在后台线程弹管理员密码框并启动守护；结果由 awdl_poll 收。
+    fn awdl_start(&mut self, ctx: &egui::Context) {
+        if self.awdl.guard.is_some() || self.awdl.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::awdl::Guard::start());
+            ctx.request_repaint();
+        });
+        self.awdl.pending = Some(rx);
+        self.awdl.note = None;
     }
 }
 

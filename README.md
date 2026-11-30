@@ -62,7 +62,7 @@ Measured with `latrelay echo`, which times a click through the full path and bac
 | macOS, same machine, *Extreme* | **3.1 ms** |
 | Windows, same machine (10 ms audio engine period) | 23–30 ms |
 
-Numbers come from one Mac and one Windows desktop. On Windows, optional **exclusive-mode output** bypasses the system mixer and reports about 6 ms of output latency, against a 10 ms engine period in shared mode. On Wi-Fi, AirDrop's AWDL interface can stall packets every ~0.5 s; LatRelay can turn it off while running (*Settings → Network*, macOS only).
+Numbers come from one Mac and one Windows desktop. On Windows, optional **exclusive-mode output** bypasses the system mixer and reports about 6 ms of output latency, against a 10 ms engine period in shared mode. On Wi-Fi, AirDrop's AWDL interface can stall packets every ~0.5 s, so on macOS LatRelay turns it off while running (asks for an administrator password at launch; restored on quit; switch off under *Settings → Network*).
 
 ## Command line
 

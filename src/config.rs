@@ -121,8 +121,10 @@ pub struct AppConfig {
     pub update_source: String,
     /// 启动时自动检查更新。
     pub update_auto: bool,
-    /// 界面语言（默认跟随系统）。
+    /// 界面语言（默认英文）。
     pub language: crate::i18n::Language,
+    /// macOS：LatRelay 运行期间关闭 AWDL（默认开；启动时 AWDL 开着就弹一次管理员密码框）。
+    pub awdl_off: bool,
 }
 
 impl Default for AppConfig {
@@ -145,6 +147,7 @@ impl Default for AppConfig {
             update_source: String::new(),
             update_auto: false,
             language: crate::i18n::Language::En,
+            awdl_off: true,
         }
     }
 }
@@ -192,5 +195,19 @@ pub fn save(cfg: &AppConfig) {
         if std::fs::write(&tmp, s).is_ok() {
             let _ = std::fs::rename(&tmp, &p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_gets_new_defaults() {
+        // 旧版本存的配置里没有这些键：升级后用新默认值
+        let c: AppConfig = serde_json::from_str(r#"{"tab": 1, "language": "Zh"}"#).unwrap();
+        assert!(c.awdl_off);
+        assert_eq!(c.language, crate::i18n::Language::Zh);
+        assert_eq!(AppConfig::default().language, crate::i18n::Language::En);
     }
 }
