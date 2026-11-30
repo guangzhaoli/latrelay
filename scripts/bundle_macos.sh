@@ -35,8 +35,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
-  <key>NSMicrophoneUsageDescription</key><string>LatRelay 需要使用麦克风，把你的声音发送到另一台设备。</string>
-  <key>NSAudioCaptureUsageDescription</key><string>LatRelay 需要录制系统声音，把本机播放的声音（如游戏）发送到另一台设备。</string>
+  <key>NSMicrophoneUsageDescription</key><string>LatRelay uses the microphone to send your voice to another device.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>LatRelay records system audio to send what this Mac plays (such as games) to another device.</string>
   <!-- 窗口被遮挡/最小化时禁止 App Nap：否则网络线程的定时器会被合并节流，延迟和心跳都受影响 -->
   <key>NSAppSleepDisabled</key><true/>
   <key>LSAppNapIsDisabled</key><true/>
@@ -44,4 +44,4 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --deep --sign - "$APP"
-echo "已生成 $APP（版本 $VERSION）"
+echo "Built $APP (version $VERSION)"

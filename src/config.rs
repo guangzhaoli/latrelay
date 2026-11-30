@@ -144,7 +144,7 @@ impl Default for AppConfig {
             tray: true,
             update_source: String::new(),
             update_auto: false,
-            language: crate::i18n::Language::Auto,
+            language: crate::i18n::Language::En,
         }
     }
 }

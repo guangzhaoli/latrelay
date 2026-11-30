@@ -35,61 +35,61 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
-#[command(name = "latrelay", version, about = "LatRelay — 面向电竞的超低延迟局域网音频中继")]
+#[command(name = "latrelay", version, about = "LatRelay — ultra-low-latency LAN audio relay for gaming")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
-    /// 本机在其他设备上显示的名字
+    /// Name this machine shows on other devices
     #[arg(long, global = true)]
     name: Option<String>,
-    /// 图形界面启动后最小化（开机自启时使用）
+    /// Start the GUI minimized (used by launch at login)
     #[arg(long)]
     minimized: bool,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 列出音频设备
+    /// List audio devices
     Devices,
-    /// Windows：探测各播放设备的独占模式能力（最小周期、支持的格式）
+    /// Windows: probe exclusive-mode support of each playback device (min period, formats)
     #[cfg(windows)]
     #[command(hide = true)]
     WinProbe,
-    /// 搜索局域网内的发送端
+    /// Find senders on the LAN
     Discover {
         #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
         port: u16,
     },
-    /// 发送端：把本机声音或麦克风发给其他设备
+    /// Sender: stream this machine's system audio or microphone
     Send(SendArgs),
-    /// 接收端：接收并播放另一台设备的声音
+    /// Receiver: play audio from another device
     Recv(RecvArgs),
-    /// 回声实测（发起方）：发送脉冲，测量经对端 `reflect` 回来的真实往返延迟
+    /// Echo test (initiator): send clicks and measure the real round trip through a peer running `reflect`
     Echo {
-        /// 运行 `reflect` 的对端地址（可带端口，默认 47800）。用 --capture 时不需要
+        /// Address of the peer running `reflect` (port optional, default 47800). Not needed with --capture
         peer: Option<String>,
-        /// 不经网络收回声，而是回环采集本机这个播放设备，检测脉冲回来的时刻。
-        /// 用来测任意回传路径（例如对端把声音经另一款软件传回本机、播放到这个设备）
+        /// Instead of receiving the echo over the network, loopback-capture this local playback device.
+        /// Measures any return path (e.g. the peer sends audio back through another app to this device)
         #[arg(long)]
         capture: Option<String>,
-        /// 本机发送端口
+        /// Local send port
         #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
         port: u16,
         #[arg(long, default_value_t = 2.0)]
         packet_ms: f32,
-        /// 测多少个脉冲
+        /// Number of clicks
         #[arg(long, default_value_t = 40)]
         count: usize,
-        /// 在脉冲底下垫一个持续的低电平底音（幅度，如 0.01；须低于检测门限 0.02），
-        /// 让链路上始终有声音，排除对方软件在静音时暂停 / 重新缓冲的影响
+        /// Add a constant low-level bed under the clicks (amplitude, e.g. 0.01; must stay below the 0.02 threshold)
+        /// so the path never goes silent and other software cannot pause or rebuffer on silence
         #[arg(long, default_value_t = 0.0)]
         bed: f32,
     },
-    /// 回声实测（反射方）：接收对端声音播放到某设备，再回环采集该设备发回去
+    /// Echo test (reflector): play the peer's audio on a device and loop it back
     Reflect {
-        /// 运行 `echo` 的对端地址
+        /// Address of the peer running `echo`
         peer: String,
-        /// 播放/回环的设备名（默认 = 系统默认播放设备）
+        /// Playback/loopback device (default: system default output)
         #[arg(long)]
         device: Option<String>,
         #[arg(long, default_value_t = 32)]
@@ -98,10 +98,10 @@ enum Cmd {
         target_ms: f32,
         #[arg(long)]
         no_lowlat: bool,
-        /// 本机发送端口
+        /// Local send port
         #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
         port: u16,
-        /// 对端（echo 发起方）的端口
+        /// Port of the peer running `echo`
         #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
         peer_port: u16,
     },
@@ -109,64 +109,64 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct SendArgs {
-    /// 音源设备名（默认 = 系统默认）
+    /// Source device name (default: system default)
     #[arg(long)]
     source: Option<String>,
-    /// 采集输入设备（麦克风）而不是系统声音
+    /// Capture an input device (microphone) instead of system audio
     #[arg(long)]
     mic: bool,
     #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
     port: u16,
-    /// 每包时长（毫秒），越小延迟越低、包率越高
+    /// Packet duration in ms; smaller means lower latency and more packets
     #[arg(long, default_value_t = 2.0)]
     packet_ms: f32,
-    /// 设备缓冲帧数（0 = 默认）
+    /// Device buffer size in frames (0 = default)
     #[arg(long, default_value_t = 32)]
     buffer: u32,
-    /// 单声道传输（带宽减半，适合麦克风）
+    /// Send mono (half the bandwidth, good for microphones)
     #[arg(long)]
     mono: bool,
     #[arg(long, default_value_t = 0.0)]
     gain_db: f32,
-    /// 噪声门阈值（dB），例如 -50；不填则关闭
+    /// Noise gate threshold in dB, e.g. -50; off if omitted
     #[arg(long)]
     gate_db: Option<f32>,
-    /// RNNoise 降噪（增加 10ms 延迟，仅 48kHz）
+    /// RNNoise noise suppression (+10 ms, 48 kHz only)
     #[arg(long)]
     denoise: bool,
-    /// 回声消除（仅麦克风；消除本机 LatRelay 接收端播放的声音，+10ms，与降噪共用）
+    /// Echo cancellation (mic only; removes audio played by the local LatRelay receiver, +10 ms, shared with denoise)
     #[arg(long)]
     aec: bool,
-    /// 自动增益（仅麦克风，+10ms，与降噪共用）
+    /// Automatic gain control (mic only, +10 ms, shared with denoise)
     #[arg(long)]
     agc: bool,
-    /// 配对码
+    /// Pairing PIN
     #[arg(long, default_value_t = 0)]
     pin: u32,
-    /// 发送 440Hz 测试音
+    /// Send a 440 Hz test tone
     #[arg(long)]
     tone: bool,
-    /// 关闭 Windows 引擎周期优化
+    /// Disable the Windows audio engine period tweak
     #[arg(long)]
     no_lowlat: bool,
-    /// 不打印统计
+    /// Do not print stats
     #[arg(long, short)]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
 struct RecvArgs {
-    /// 发送端地址（IP 或 IP:端口）；不填则自动搜索并连接第一个
+    /// Sender address (IP or IP:port); if omitted, discover and connect to the first one
     server: Option<String>,
-    /// 输出设备名（默认 = 系统默认）。用作虚拟麦克风时填虚拟声卡，如 "CABLE Input" / "BlackHole 2ch"
+    /// Output device (default: system default). For a virtual mic use a virtual cable, e.g. "CABLE Input" / "BlackHole 2ch"
     #[arg(long)]
     output: Option<String>,
     #[arg(long, default_value_t = 32)]
     buffer: u32,
-    /// 目标抖动缓冲（毫秒）；自适应模式下为下限
+    /// Target jitter buffer in ms; the floor in adaptive mode
     #[arg(long, default_value_t = 2.0)]
     target_ms: f32,
-    /// 固定缓冲（关闭自适应）
+    /// Fixed buffer (disable adaptive)
     #[arg(long)]
     fixed: bool,
     #[arg(long, default_value_t = 0.0)]
@@ -175,7 +175,7 @@ struct RecvArgs {
     pin: u32,
     #[arg(long)]
     no_lowlat: bool,
-    /// Windows：独占模式输出（绕过系统混音，周期约 3ms；占用期间其他程序不能在这个设备上出声）
+    /// Windows: exclusive-mode output (bypasses the system mixer, ~3 ms period; other apps cannot use the device meanwhile)
     #[arg(long)]
     exclusive: bool,
     #[arg(long, short)]
@@ -217,22 +217,22 @@ fn main() {
         }
     };
     if let Err(e) = r {
-        eprintln!("错误：{e:#}");
+        eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
 fn cmd_devices() {
-    println!("可用音源（发送端）：");
+    println!("Sources (send):");
     for s in audio::list_sources() {
         println!("  {}", s.label());
     }
-    println!("\n播放设备（接收端）：");
+    println!("\nOutputs (receive):");
     for (n, d) in audio::list_outputs() {
-        let v = if audio::is_virtual_cable(&n) { "  ← 虚拟声卡，可作虚拟麦克风" } else { "" };
-        println!("  {n}{}{v}", if d { "（默认）" } else { "" });
+        let v = if audio::is_virtual_cable(&n) { "  <- virtual cable, usable as a virtual mic" } else { "" };
+        println!("  {n}{}{v}", if d { " (default)" } else { "" });
     }
-    println!("\n本机 IP：{}", ips());
+    println!("\nLocal IP: {}", ips());
 }
 
 fn ips() -> String {
@@ -242,19 +242,19 @@ fn ips() -> String {
 fn cmd_discover(port: u16) {
     let found = net::discover(port, Duration::from_millis(800));
     if found.is_empty() {
-        println!("没有发现发送端。确认对方已运行 `latrelay send`，且防火墙放行 UDP {port}。");
+        println!("No senders found. Make sure the other machine runs `latrelay send` and the firewall allows UDP {port}.");
     }
     for f in found {
         println!(
-            "{}  {}（{}）音源：{}  {}Hz/{}ch  {}{}",
+            "{}  {} ({})  source: {}  {}Hz/{}ch  {}{}",
             f.addr,
             f.info.name,
             f.info.os,
             f.info.source,
             f.info.sample_rate,
             f.info.channels,
-            if f.info.needs_pin { "需要配对码 " } else { "" },
-            format_args!("响应 {:.1}ms", f.rtt.as_secs_f64() * 1000.0)
+            if f.info.needs_pin { "PIN required  " } else { "" },
+            format_args!("rtt {:.1}ms", f.rtt.as_secs_f64() * 1000.0)
         );
     }
 }
@@ -295,7 +295,7 @@ fn cmd_send(a: SendArgs, name: String) -> anyhow::Result<()> {
     let s = Sender::start(cfg, name.clone())?;
     let st = &s.stats;
     println!(
-        "发送端「{name}」已启动：{}，{}Hz/{}ch，每包 {} 帧。本机 IP：{}  端口：{}",
+        "Sender \"{name}\" started: {}, {}Hz/{}ch, {} frames/packet. Local IP: {}  port: {}",
         st.source.lock().unwrap(),
         st.sample_rate.load(Ordering::Relaxed),
         st.channels.load(Ordering::Relaxed),
@@ -305,10 +305,10 @@ fn cmd_send(a: SendArgs, name: String) -> anyhow::Result<()> {
     );
     let rate = st.sample_rate.load(Ordering::Relaxed);
     if a.denoise && rate != 48000 && rate != 0 {
-        eprintln!("注意：音源是 {rate} Hz，RNNoise 降噪只支持 48000 Hz，本次不生效");
+        eprintln!("note: source is {rate} Hz; RNNoise only supports 48000 Hz, denoise disabled");
     }
     if let Some(e) = st.engine.lock().unwrap().as_ref() {
-        println!("Windows 音频引擎：{e}");
+        println!("Windows audio engine: {e}");
     }
     let _stop = wait_ctrl_c();
     let mut last_pk = 0u64;
@@ -323,7 +323,7 @@ fn cmd_send(a: SendArgs, name: String) -> anyhow::Result<()> {
         let names: Vec<String> = clients.iter().map(|c| format!("{}@{}", c.name, c.addr.ip())).collect();
         let err = st.last_error.lock().unwrap().clone().unwrap_or_default();
         println!(
-            "接收端 {}：[{}]  {}包/s  采集延迟 {:.2}ms  回调 {} 帧  电平 {:>5.1}dB  send最长 {}µs  发送失败 {} {}",
+            "receivers {}: [{}]  {} pkt/s  capture {:.2}ms  callback {} frames  level {:>5.1}dB  send max {}µs  send errors {} {}",
             clients.len(),
             names.join(", "),
             pk - last_pk,
@@ -357,15 +357,15 @@ fn cmd_recv(a: RecvArgs, name: String) -> anyhow::Result<()> {
     let server = match a.server.clone() {
         Some(s) => s,
         None => {
-            println!("正在搜索发送端…");
+            println!("Searching for senders…");
             let f = net::discover(protocol::DEFAULT_PORT, Duration::from_millis(800));
-            let first = f.first().ok_or_else(|| anyhow::anyhow!("没有发现发送端，请直接指定 IP"))?;
-            println!("找到 {}（{}），连接中…", first.info.name, first.addr);
+            let first = f.first().ok_or_else(|| anyhow::anyhow!("no senders found; pass an IP address"))?;
+            println!("Found {} ({}), connecting…", first.info.name, first.addr);
             first.addr.to_string()
         }
     };
     let r = Receiver::start(recv_cfg(&a, server), name)?;
-    println!("接收端已启动，连接 {}", r.server);
+    println!("Receiver started, connecting to {}", r.server);
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if !a.quiet {
@@ -386,7 +386,7 @@ fn print_recv_stats(r: &Receiver) {
     let est = lat.total();
     let err = st.last_error.lock().unwrap().clone().unwrap_or_default();
     println!(
-        "{} {} | RTT {:.2}ms 抖动 {:.2}ms | 缓冲 {:.1}/{:.1}ms | 输出 {:.2}ms 回调 {}帧/{:.2}ms | 估计端到端 {:.1}ms（发送 {:.1} 网络 {:.2} 缓冲 {:.1}）| 丢 {} 迟 {} 欠载 {} xrun {} 中断 {} 网络滞留最大 {:.1}ms 卡顿 {}次/30s（最长 {:.0}ms） 漂移 {:+.0}ppm {}",
+        "{} {} | RTT {:.2}ms jitter {:.2}ms | buffer {:.1}/{:.1}ms | output {:.2}ms callback {}fr/{:.2}ms | est. end-to-end {:.1}ms (send {:.1} net {:.2} buffer {:.1}) | lost {} late {} underrun {} xrun {} gaps {} max hold {:.1}ms stalls {}/30s (max {:.0}ms) drift {:+.0}ppm {}",
         st.state().label(),
         st.sender_name.lock().unwrap(),
         rtt,
@@ -412,7 +412,7 @@ fn print_recv_stats(r: &Receiver) {
         err,
     );
     if let Some(e) = st.engine.lock().unwrap().as_ref() {
-        println!("  Windows 音频引擎：{e}");
+        println!("  Windows audio engine: {e}");
     }
     // 周期性卡顿：状态变化时提示一次（不是每秒都打印）
     {
@@ -427,7 +427,7 @@ fn print_recv_stats(r: &Receiver) {
         if LAST.swap(now, Ordering::Relaxed) != now
             && let Some(a) = adv
         {
-            println!("  提示：{}", a.message());
+            println!("  hint: {}", a.message());
         }
     }
 }
@@ -468,7 +468,7 @@ fn capture_probe(dev: &str) -> anyhow::Result<CaptureProbe> {
                 }
             }
         },
-        |e| eprintln!("采集设备错误：{e}"),
+        |e| eprintln!("capture device error: {e}"),
     )?;
     use cpal::traits::StreamTrait;
     opened.stream.play()?;
@@ -498,7 +498,7 @@ fn cmd_echo(
             )?),
             None,
         ),
-        (None, None) => anyhow::bail!("需要对端地址，或用 --capture <播放设备> 从本机采集回声"),
+        (None, None) => anyhow::bail!("a peer address is required, or use --capture <output device> to capture the echo locally"),
     };
     let probe_state = || match (&r, &probe) {
         (Some(r), _) => (r.stats.probe_count.load(Ordering::Relaxed), r.stats.probe_onset_us.load(Ordering::Relaxed)),
@@ -507,11 +507,11 @@ fn cmd_echo(
     };
     match &capture {
         Some(dev) => println!(
-            "回声测试：向本机端口 {port} 发送脉冲，回环采集本机「{dev}」检测回声（本机 IP：{}）",
+            "Echo test: sending clicks on local port {port}, detecting the echo by loopback-capturing \"{dev}\" (local IP: {})",
             ips()
         ),
         None => println!(
-            "回声测试：向本机端口 {port} 发送脉冲；请在对端运行：latrelay reflect <本机IP>（本机 IP：{}）",
+            "Echo test: sending clicks on local port {port}; on the peer run: latrelay reflect <this IP> (local IP: {})",
             ips()
         ),
     }
@@ -540,7 +540,7 @@ fn cmd_echo(
                 matched_click = click;
                 let ms = (onset - click) as f64 / 1000.0;
                 samples.push(ms);
-                println!("脉冲 #{:<3} 往返 {:.2}ms", sent, ms);
+                println!("click #{:<3} round trip {:.2}ms", sent, ms);
             }
         }
         if sent >= count && protocol::now_us().saturating_sub(last_click) > ECHO_TIMEOUT_US {
@@ -549,36 +549,36 @@ fn cmd_echo(
         if t0.elapsed() > Duration::from_secs(5) && samples.is_empty() && t0.elapsed().as_secs() % 5 == 0 {
             match &r {
                 Some(r) => println!(
-                    "尚未收到回声…（对端订阅数 {}，收到对端包 {}，状态 {}）",
+                    "No echo yet… (peer subscribers {}, packets from peer {}, state {})",
                     s.stats.clients.lock().unwrap().len(),
                     r.stats.packets.load(Ordering::Relaxed),
                     r.stats.state().label()
                 ),
-                None => println!("尚未检测到回声…（订阅本机脉冲的设备数 {}）", s.stats.clients.lock().unwrap().len()),
+                None => println!("No echo detected yet… (devices subscribed to the clicks: {})", s.stats.clients.lock().unwrap().len()),
             }
             std::thread::sleep(Duration::from_millis(1000));
         }
     }
     let lost = sent - samples.len();
     if samples.is_empty() {
-        anyhow::bail!("发出 {sent} 个脉冲，一个回声都没测到");
+        anyhow::bail!("sent {sent} clicks but detected no echo");
     }
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let pct = |p: f64| samples[((samples.len() - 1) as f64 * p).round() as usize];
     let path = if capture.is_some() {
-        "脉冲 → 经对端绕回 → 本机设备播放 → 本机回环采集"
+        "click -> peer and back -> local playback -> local loopback capture"
     } else {
-        "脉冲 → 对端播放 → 对端回环采集 → 回到本机网络层"
+        "click -> peer playback -> peer loopback capture -> back over the network"
     };
     println!(
-        "\n实测往返（{path}）：最小 {:.2}ms  中位 {:.2}ms  P95 {:.2}ms  丢失 {lost}/{sent}（{:.0}%）",
+        "\nMeasured round trip ({path}): min {:.2}ms  median {:.2}ms  P95 {:.2}ms  lost {lost}/{sent} ({:.0}%)",
         pct(0.0),
         pct(0.5),
         pct(0.95),
         lost as f64 * 100.0 / sent as f64
     );
     if capture.is_none() {
-        println!("单程端到端约为往返的一半（对端的播放+采集计入，本机播放未计入）。");
+        println!("One-way end-to-end is roughly half the round trip (includes peer playback + capture, not local playback).");
     }
     Ok(())
 }
@@ -617,12 +617,12 @@ fn cmd_reflect(
         },
         format!("{name}-reflect"),
     )?;
-    println!("反射端已启动：播放对端声音，并回环采集「{}」发回。", s.stats.source.lock().unwrap());
+    println!("Reflector started: playing the peer's audio and looping \"{}\" back.", s.stats.source.lock().unwrap());
     loop {
         std::thread::sleep(Duration::from_secs(1));
         print_recv_stats(&r);
         println!(
-            "  回环采集：回调 {} 帧，采集延迟 {:.2}ms，send最长 {}µs，订阅者 {}",
+            "  loopback: callback {} frames, capture {:.2}ms, send max {}µs, subscribers {}",
             s.stats.callback_frames.load(Ordering::Relaxed),
             s.stats.capture_latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
             s.stats.send_max_us.swap(0, Ordering::Relaxed),

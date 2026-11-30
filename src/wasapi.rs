@@ -71,16 +71,16 @@ pub fn probe_exclusive() -> Vec<String> {
             for i in 0..coll.GetCount().map_err(|e| e.to_string())? {
                 let Ok(dev) = coll.Item(i) else { continue };
                 let name = crate::win::friendly_name(&dev).unwrap_or_else(|| format!("#{i}"));
-                out.push(format!("「{name}」"));
+                out.push(format!("\"{name}\""));
                 match probe_device(&dev) {
                     Ok(lines) => out.extend(lines.into_iter().map(|l| format!("    {l}"))),
-                    Err(e) => out.push(format!("    探测失败：{e}")),
+                    Err(e) => out.push(format!("    probe failed: {e}")),
                 }
             }
             Ok(())
         })();
         if let Err(e) = res {
-            out.push(format!("探测失败：{e}"));
+            out.push(format!("probe failed: {e}"));
         }
         if hr.is_ok() {
             CoUninitialize();
@@ -103,7 +103,7 @@ unsafe fn probe_device(dev: &IMMDevice) -> Result<Vec<String>, String> {
     };
     CoTaskMemFree(Some(mix as *const _));
     lines.push(format!(
-        "设备周期：默认 {:.2} ms，最小 {:.2} ms（独占模式下限）；共享混音格式 {mix_rate} Hz / {mix_ch} 声道",
+        "device period: default {:.2} ms, min {:.2} ms (exclusive floor); shared mix format {mix_rate} Hz / {mix_ch} ch",
         hns_ms(def),
         hns_ms(min)
     ));
@@ -124,12 +124,12 @@ unsafe fn probe_device(dev: &IMMDevice) -> Result<Vec<String>, String> {
         }
     }
     if supported.is_empty() {
-        lines.push("不支持任何常见独占格式（或系统设置里禁止了独占）".into());
+        lines.push("no common exclusive format supported (or exclusive mode disabled in system settings)".into());
         return Ok(lines);
     }
     lines.push(format!(
-        "支持的独占格式：{}",
-        supported.iter().map(|(r, c, k)| format!("{r}/{c}ch/{}", k.label())).collect::<Vec<_>>().join("，")
+        "exclusive formats: {}",
+        supported.iter().map(|(r, c, k)| format!("{r}/{c}ch/{}", k.label())).collect::<Vec<_>>().join(", ")
     ));
     // 试一次独占初始化（最小周期、事件驱动），不 Start，立即释放
     let (rate, ch, kind) = supported[0];
@@ -142,17 +142,17 @@ unsafe fn probe_device(dev: &IMMDevice) -> Result<Vec<String>, String> {
             let mut lat = 0i64;
             let _ = client.GetStreamLatency().map(|v| lat = v);
             lines.push(format!(
-                "独占初始化成功（{rate}/{ch}ch/{}）：缓冲 {n} 帧 = {:.2} ms，流延迟 {:.2} ms",
+                "exclusive init OK ({rate}/{ch}ch/{}): buffer {n} frames = {:.2} ms, stream latency {:.2} ms",
                 kind.label(),
                 n as f64 * 1000.0 / rate as f64,
                 hns_ms(lat)
             ));
         }
         Err(e) => {
-            let mut s = format!("独占初始化失败：{e}");
+            let mut s = format!("exclusive init failed: {e}");
             if e.code() == windows::Win32::Media::Audio::AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
                 let n = client.GetBufferSize().unwrap_or(0);
-                s += &format!("（需要对齐到 {n} 帧 = {:.2} ms）", n as f64 * 1000.0 / rate as f64);
+                s += &format!(" (must align to {n} frames = {:.2} ms)", n as f64 * 1000.0 / rate as f64);
             }
             lines.push(s);
         }

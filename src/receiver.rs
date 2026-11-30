@@ -232,7 +232,7 @@ impl ReceiverStats {
     }
     fn set_error(&self, e: impl Into<String>) {
         let e = e.into();
-        eprintln!("[接收端] {e}");
+        eprintln!("[receiver] {e}");
         *self.last_error.lock().unwrap() = Some(e);
     }
 }
@@ -723,7 +723,7 @@ fn net_loop(
                         if mismatch && opening.is_none() && retry_at.is_none_or(|t| now >= t) {
                             if let Some(p) = &pipeline {
                                 eprintln!(
-                                    "[接收端] 格式变化 {}Hz/{}ch → {}Hz/{}ch，重建输出",
+                                    "[receiver] format changed {}Hz/{}ch -> {}Hz/{}ch, rebuilding output",
                                     p.rate, p.ch, h.sample_rate, ch
                                 );
                             }
@@ -859,7 +859,7 @@ fn net_loop(
             if pipeline.is_some() {
                 let x = stats.device_xruns.load(Ordering::Relaxed);
                 if let Some(b) = guard.check(x, cfg.buffer_frames) {
-                    eprintln!("[接收端] 设备 xrun 过多，输出缓冲自动加大到 {b} 帧");
+                    eprintln!("[receiver] too many device xruns, output buffer raised to {b} frames");
                     cfg.buffer_frames = b;
                     stats.auto_buffer.store(b, Ordering::Relaxed);
                     drop_pipeline = true;
@@ -870,7 +870,7 @@ fn net_loop(
                 if let Some(p) = &pipeline {
                     if let Some(n) = &p.default_name {
                         if audio::default_output_name().is_some_and(|c| &c != n) {
-                            eprintln!("[接收端] 系统默认输出已切换，重建输出");
+                            eprintln!("[receiver] system default output changed, rebuilding output");
                             drop_pipeline = true; // 系统默认输出切换了（如插上耳机）
                         }
                     }

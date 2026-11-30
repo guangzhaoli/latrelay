@@ -54,6 +54,10 @@ struct Preview {
     tray: bool,
     /// 关闭窗口时隐藏到托盘。
     close: bool,
+    /// 启动约 1.5 秒后把窗口内容截图写到这个文件（原始 RGBA，前面一行 `w h`），然后退出。
+    shot: Option<String>,
+    /// 覆盖本机显示名（截图时不暴露真实主机名）。
+    name: Option<String>,
 }
 
 impl Preview {
@@ -87,6 +91,8 @@ impl Preview {
                 "mic" => p.mic = val == "1",
                 "tray" => p.tray = val == "1",
                 "close" => p.close = val == "1",
+                "shot" => p.shot = Some(val.to_string()),
+                "name" => p.name = Some(val.to_string()),
                 _ => {}
             }
         }
@@ -235,6 +241,7 @@ struct App {
     preview: Option<Preview>,
     /// 预览时的滚动位置只在前几帧设置一次。
     preview_frames: u32,
+    shot_sent: bool,
 }
 
 impl App {
@@ -266,6 +273,9 @@ impl App {
             }
             if p.mic {
                 cfg.mic_mode = true;
+            }
+            if let Some(n) = &p.name {
+                cfg.device_name = n.clone();
             }
         }
         apply_theme(ctx, cfg.dark);
@@ -303,6 +313,7 @@ impl App {
             awdl: AwdlUi::default(),
             preview,
             preview_frames: 0,
+            shot_sent: false,
         };
         if app.preview.as_ref().is_some_and(|p| p.err) {
             app.error = Some(tr("（预览）连接失败：找不到发送端 192.168.1.20:47800，确认对方已开始发送", "(preview) Connection failed: no sender at 192.168.1.20:47800; make sure it has started").into());
@@ -454,7 +465,7 @@ impl App {
 
     fn handle_tray(&mut self, ctx: &egui::Context) {
         for cmd in crate::tray::drain() {
-            eprintln!("[托盘] 处理 {cmd:?}（窗口{}）", if self.hidden { "隐藏" } else { "显示" });
+            eprintln!("[tray] handling {cmd:?} (window {})", if self.hidden { "hidden" } else { "shown" });
             match cmd {
                 TrayCmd::Show => self.show_window(ctx),
                 TrayCmd::ToggleSend => {
@@ -1066,10 +1077,10 @@ impl App {
         });
         if toggle {
             if running {
-                eprintln!("[界面] 断开");
+                eprintln!("[ui] disconnect");
                 self.receiver = None;
             } else {
-                eprintln!("[界面] 连接 {}", self.cfg.receiver.server);
+                eprintln!("[ui] connect {}", self.cfg.receiver.server);
                 self.start_receiver();
             }
         }
@@ -1962,6 +1973,18 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(path) = self.preview.as_ref().and_then(|p| p.shot.clone()) {
+            if !self.shot_sent && ctx.input(|i| i.time) > 1.5 {
+                self.shot_sent = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let mut out = format!("{} {}\n", img.size[0], img.size[1]).into_bytes();
+                    out.extend(img.pixels.iter().flat_map(|c| c.to_array()));
+                    let _ = std::fs::write(&path, out);
+                    std::process::exit(0);
+                })));
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if self.minimize_pending {
             self.minimize_pending = false;
             self.to_background(&ctx);

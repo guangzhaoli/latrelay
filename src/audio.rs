@@ -186,7 +186,7 @@ fn open_with_fallback<E: std::fmt::Display>(
         match build(config) {
             Ok(stream) => return Ok(OpenedStream { stream, config }),
             Err(e) => {
-                log::warn(&format!("{fail_prefix}（缓冲 {bs:?}）{}", humanize_os_error(&e.to_string())));
+                log::warn(&format!("{fail_prefix} (buffer {bs:?}) {}", humanize_os_error(&e.to_string())));
                 last_err = Some(e);
             }
         }
@@ -335,7 +335,7 @@ fn convert_out(src: &[f32], data: &mut Data) {
 
 pub mod log {
     pub fn warn(msg: &str) {
-        eprintln!("[警告] {msg}");
+        eprintln!("[warn] {msg}");
     }
 }
 

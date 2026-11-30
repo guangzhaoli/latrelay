@@ -1,304 +1,111 @@
-# LatRelay：面向电竞的超低延迟局域网音频中继
+<div align="center">
 
-在局域网内把一台设备的声音实时送到另一台设备，支持 macOS 和 Windows，发送端和接收端都能运行在这两个系统上。
+# LatRelay
 
-- **系统声音 → 另一台设备播放**：发送端采集本机正在播放的声音（游戏声），接收端用耳机或音箱播放。
-- **麦克风 → 另一台设备当麦克风用**：发送端采集麦克风，接收端把声音输出到虚拟声卡，供 Discord、游戏语音、OBS 当作麦克风。
-- 自动发现发送端、配对码、多个接收端同时收听、立体声和 5.1/7.1 下混、增益、噪声门、RNNoise 降噪、静音。
-- 麦克风语音处理：回声消除（AEC3）、自动增益（AGC2），默认关闭，开启时与降噪共用一个 10 ms 处理块。
-- 延迟档位（极限 / 低延迟 / 均衡 / 稳定 / 自定义）、断线自动重连、输出设备跟随系统默认切换。
-- 托盘图标（macOS 菜单栏 / Windows 通知区）：不开窗口也能开始/停止发送、连接/断开、静音、退出。
-- 开机自启、启动后自动发送 / 自动连接、关闭窗口时隐藏到托盘（或最小化）。
-- 界面语言：简体中文 / English（默认跟随系统）。检查更新（发布版默认检查本仓库的 GitHub Releases）。
-- 实时告警：丢包、断音、延迟偏高、一直静音、设备超时（xrun）、版本不匹配、连接被拒绝。
+**Ultra-low-latency LAN audio relay for gaming.**
 
-## 下载
+Stream system audio or a microphone from one computer to another on your local network — macOS and Windows, either direction.
 
-到 [Releases](https://github.com/guangzhaoli/latrelay/releases) 下载最新版：
+[![Release](https://img.shields.io/github/v/release/guangzhaoli/latrelay)](https://github.com/guangzhaoli/latrelay/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)
 
-- **macOS**（Apple 芯片和 Intel 通用；采集系统声音需要 macOS 14.2 及以上，更早的版本未测试）：`LatRelay-版本-macos-universal.zip`，解压后把 `LatRelay.app` 拖进「应用程序」。应用没有经过 Apple 公证，第一次打开会被拦下：到「系统设置 → 隐私与安全性」页面底部点「仍要打开」；或在终端运行 `xattr -dr com.apple.quarantine /Applications/LatRelay.app` 后再打开。
-- **Windows**（10 / 11，x64）：`LatRelay-版本-windows-x64.zip`，解压到任意文件夹，双击 `LatRelay.exe` 打开界面；`latrelay-cli.exe` 是命令行版。没有代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
+<img src="docs/receive-dark.png" width="49%" alt="Receive page, dark mode"> <img src="docs/send-light.png" width="49%" alt="Send page, light mode">
 
-两台设备装好后：一台点「发送 → 开始发送」，另一台打开「接收」会自动找到它，点「连接」即可。
+</div>
 
-## 为什么延迟低
+## Features
 
-| 环节 | 做法 |
-|---|---|
-| 编码 | 不压缩，16 位 PCM，省掉编解码延迟（48 kHz 立体声约 1.6 Mbps，局域网完全够用） |
-| 分包 | 采到多少发多少：每次采集回调结束就发包（至少 32 帧），不等凑满 2 ms；2 ms 只是上限。UDP + DSCP EF 优先级标记 |
-| 发送 | 在采集回调里直接非阻塞发出，不经过中间队列或线程 |
-| 接收 | 网络线程最高优先级；无锁环形缓冲；自适应抖动缓冲，最低 1 ms 起步 |
-| 时钟 | PI 控制器跟踪两台设备的时钟漂移，用 16 抽头 Kaiser 加窗 sinc 微调重采样（实测往返只多约 0.07 ms），不用"丢帧/补帧"来硬对齐 |
-| 设备 | 采集和输出缓冲默认 32 帧（0.67 ms）；系统连续报告超时（10 秒内超过 5 次）时自动加倍；Windows 用 IAudioClient3 把音频引擎周期压到设备最小值 |
+- **Game audio to another device** — capture what one machine plays, listen on another's headphones.
+- **Remote microphone** — send a mic and play it into a virtual cable, so Discord, in-game voice or OBS can use it as an input.
+- **Built for latency** — uncompressed 16-bit PCM over UDP, sent straight from the capture callback; adaptive jitter buffer starting at 1 ms; clock drift corrected by windowed-sinc resampling instead of dropping frames.
+- **Mic processing** — RNNoise denoise, echo cancellation (WebRTC AEC3) and automatic gain (AGC2), all sharing one 10 ms block; off by default.
+- **Just works** — auto discovery, pairing PIN, multiple listeners, 5.1/7.1 downmix, auto-reconnect, follows the system default output.
+- **Native feel** — menu bar / tray control, launch at login, light and dark themes, English and 简体中文.
 
-本机实测（macOS，同一台 Mac 上发送和接收，测试音 → EShareAudio 虚拟设备）：
+## Install
 
-- 图形界面接收测试音、输出到 MacBook 内置扬声器：估计端到端约 5.3 ms（抖动缓冲 2.3 ms + 输出设备 2.9 ms + 网络 0.1 ms；测试音没有采集环节，所以发送端计 0），近 10 秒最大 6–7 ms，断音 0
-- 接收端 CPU 0.4–0.7 %，内存约 18 MB
-- 实测往返（发送 → 接收端播放到设备 → 用系统声音回环（Process Tap）采集该设备 → 发回），这是数字回环，不含扬声器到麦克风的声学路径：
+Download the latest build from [**Releases**](https://github.com/guangzhaoli/latrelay/releases/latest).
 
-| 版本 | 往返中位数 |
-|---|---|
-| 上一版（每包凑满 2 ms、64 帧缓冲、Hermite 插值） | 5.86 ms |
-| 每次回调就发包 | 5.14 ms |
-| + sinc 插值 | 5.21 ms |
-| + 32 帧缓冲（现在的默认「低延迟」档） | **3.79 ms**（P95 3.86 ms，xrun 0） |
-| 加入托盘 / 回声消除 / 多语言后复测（这些功能关闭） | **3.78 ms**（P95 3.90 ms，xrun 0） |
-| 16 帧缓冲（「极限」档） | **3.08 ms**（P95 3.17 ms，xrun 0） |
-- 图形界面版本运行时 CPU 约 1–3 %，内存约 110–150 MB（大部分是界面渲染）；命令行版本更省
-
-两台机器之间走有线网络时，预计再增加不到 1 ms 的网络往返。Wi-Fi 的抖动明显更大，建议选"均衡"或"稳定"档。
-
-### Windows 实测（2026-11-30，台式机：Realtek / NVIDIA HDMI / INZONE H6 Air USB 耳机 / AudioRelay 虚拟声卡）
-
-| 测法 | 往返中位数 | 说明 |
+| Platform | Package | Notes |
 |---|---|---|
-| Windows 本机（reflect 和 echo 都在 Windows，走 127.0.0.1，Realtek 数字输出） | **23–30 ms**（5 轮中位数 24.9 / 30.2 / 25.3 / 27.3 / 23.2） | Windows 音频本身的下限：播放 + 回环采集各要等 10 ms 引擎周期；中断 0、欠载 0 |
-| Mac（Wi-Fi）↔ Windows（有线），Realtek 数字输出 | **37.2 ms**（最小 28.2，P95 73.3）；用修正后的 echo 和最终版本复测两轮：**36.5 / 36.8 ms**（最小 29.5 / 27.7，P95 45.3 / 87.8，丢失 3 % / 10 %） | 修正突发估计后；之前 50.7 ms（最小 48.5）。Mac 的 Wi-Fi 每秒约 2 次、每次约 70 ms 的「网络滞留」（包没丢，被扣住后一批同时到达），每次都会断音。Mac 直接 ping 路由器也每 0.5 秒出现一次最高约 70 ms 的尖峰，所以卡在 Mac 的 Wi-Fi 这一段 |
-| 同上，修正前，AudioRelay 虚拟声卡 | 50.0 ms（P95 104.9） | 和 Realtek 几乎一样 |
-| Windows 发（系统声音，Realtek）→ Mac 收（Wi-Fi，32 帧回调） | 接收缓冲 5–13 ms，中断 0 | 每秒约 2 次欠载，正好对应约 75 ms 的网络滞留（每次卡顿断一次）；个别卡顿里 Wi-Fi 真的丢了一串包 |
+| macOS 14.2+ | `LatRelay-<version>-macos-universal.zip` | Move `LatRelay.app` to Applications. The app is not notarized: allow it under **System Settings → Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/LatRelay.app`. |
+| Windows 10/11 x64 | `LatRelay-<version>-windows-x64.zip` | Unzip anywhere and run `LatRelay.exe`. Unsigned: on SmartScreen choose **More info → Run anyway**. |
 
-修正前，每次卡顿后补到的那一批包被当成"正常突发"，突发余量被顶到上限（回调 10 ms + 12 ms），Windows 接收端每次重新起播都把缓冲留到约 33 ms；现在超过合法突发上限的到达量一律视为积压、不计入，起播只预留超出一次回调消耗的那部分突发，缓冲回到约 12 ms（和本机一样）。37.2 ms 是一次 40 个脉冲的测量；Wi-Fi 卡顿造成的断音（每秒约 2 次）仍在，只是不再额外多留缓冲。修正后 Mac 本机复测往返中位数 3.81–3.82 ms（修正前 3.78–3.79 ms）。
+## Quick start
 
-- 这台电脑上所有播放设备的音频引擎最小周期都是 10 ms（INZONE 耳机 8 ms），驱动不支持更小的周期，所以 IAudioClient3 的低延迟优化在这里不起作用。换用 Windows 自带的 HDAudio 驱动（而不是厂商驱动）的板载声卡通常能到 2.67 ms。
-- 回声实测同时付了 Windows 的播放和回环采集两段等待；实际单向使用（Windows 只发送或只接收）只付其中一段，所以"往返的一半"会高估单向延迟。
-- 回环采集取的是 Windows 混音引擎的输出，不含之后的驱动/硬件缓冲，所以上表是数字回环，是实际能听到的延迟的下限。cpal 在 Windows 共享模式下报的输出延迟约 32 ms，但本机往返总共才 23–30 ms，放不下这么长的排队，所以现在 Windows 上的「输出延迟」按一个回调周期（≈ 引擎周期，约 10 ms）估算。
-- 要测出两台机器之间有意义的数字，两台都要用网线。Mac 只能用 Wi-Fi 时，这种每 0.5 秒一次的周期性卡顿常见原因是 AWDL（隔空投送 / 接力 / 随航使用的点对点 Wi-Fi 会周期性切信道）。本机已验证：`sudo ifconfig awdl0 down` 之后 ping 路由器 P95 从 50.3 ms 降到 8.2 ms（最大 77 → 19 ms），Mac 接收 27 秒内的欠载从 61 次降到 3 次，网络滞留最大从 76.6 ms 降到 9.2 ms。关掉期间隔空投送 / 接力 / 随航不可用，重启或 `sudo ifconfig awdl0 up` 恢复。
-- **Mac 上可以让 LatRelay 代劳**：「设置 → 网络」勾选「LatRelay 运行期间关闭 AWDL」，输一次管理员密码（系统密码框，LatRelay 拿不到密码）。之后有一个 root 后台进程每秒检查一次，AWDL 被系统重新打开就再关掉；取消勾选、退出、崩溃或被强杀时都会把 AWDL 恢复并退出（它同时盯着 LatRelay 进程和一个每秒更新的心跳文件）。只在本次运行有效，不保存，免得开机自启时弹密码框。2026-11-30 在这台 Mac 上实测：
-  - Windows 发、Mac 低延迟档收 30 秒：断音 66 → **4** 次，网络滞留最大 207 → **11 ms**，估计端到端约 11–14 ms；
-  - 恢复：取消勾选、点「退出」后 AWDL 都恢复、后台进程退出（按秒采样，没有精确计时）；`kill -9` LatRelay 后 0.74 秒恢复，后台进程和 osascript 都退出；
-  - 开着开关时在访达里打开「隔空投送」，系统会立刻把 AWDL 打开，后台进程 1 秒内再关掉（所以开着时隔空投送用不了，每次被打开可能带来一次短暂卡顿）。
-  - 睡眠唤醒：心跳超过 10 秒没更新时，后台进程先等 3 秒再看一次，给刚唤醒的 LatRelay 补写心跳的时间，补上了就继续运行；真没补上才恢复 AWDL 并退出（界面会提示重新勾选）。这个宽限逻辑只用普通用户身份的测试验证过，**真正合盖睡眠的实测还没做**。
-- 不能关 AWDL 时用「稳定（抗 Wi-Fi 卡顿）」档：接收端识别出周期性卡顿（近 30 秒 ≥3 次超过 20 ms）后，把缓冲一次加到「最长卡顿 × 1.15 + 1 ms」并保持，卡顿消失 30 秒后才回落。AWDL 开着实测 60 秒：开头断 4 次，之后不再断，缓冲 91 ms、端到端约 90–105 ms；同样条件下「低延迟」档 60 秒断 101 次。近 30 秒卡顿 ≥6 次时界面和命令行会提示，说明当前档位盖不盖得住、建议切档或关 AWDL。
-- Windows 本机往返在 23–30 ms 之间变化：播放和回环采集各自按 10 ms 周期运转，两者的相位每次启动都不同。
+1. On the machine with the audio, open **Send** and press **Start sending**.
+2. On the other machine, open **Receive**, pick the sender and press **Connect**.
 
-### Windows 独占模式输出（接收端，2026-11-30）
+LatRelay uses UDP port `47800`. On Windows, allow it on **Private networks** when the firewall asks.
 
-Windows 当接收端时可以勾选「独占模式输出」（命令行 `recv --exclusive`），绕过系统混音引擎，直接用 WASAPI 独占 + 事件驱动写声卡，渲染线程挂 MMCSS「Pro Audio」。上面那台台式机的 4 个播放设备在独占模式下报告的最小周期都是 3.00 ms（共享模式是 10 ms）。
+**Use it as a microphone:** install a virtual cable on the receiving machine — [VB-CABLE](https://vb-audio.com/Cable/) on Windows, [BlackHole](https://github.com/ExistentialAudio/BlackHole) on macOS — set it as LatRelay's output, then select its input side as the mic in your app. On macOS, the first output to BlackHole triggers a Microphone permission prompt — allow it, or you'll get silence.
 
-| Mac 发 440 Hz 测试音 → Windows 收，各 10–20 秒 | 实际模式 | 回调 | 输出延迟 | xrun |
-|---|---|---|---|---|
-| Realtek 数字输出，共享（对照） | 引擎周期 10.00 ms | 480 帧 / 约 10 ms | 约 10 ms（按一个引擎周期估算，是下限） | 0 |
-| Realtek 数字输出，独占 | 48 kHz / 2 声道 / int24/32，周期 3.00 ms | 144 帧 / 约 3 ms | **5.5–5.9 ms** | 0 |
-| NVIDIA HDMI（显示器），独占 | 48 kHz / 2 声道 / int24/32，周期 3.00 ms | 144 帧 / 约 3 ms | 5.8 ms | 0 |
-| INZONE H6 Air USB 耳机，独占 | 48 kHz / 8 声道 / int16，周期 3.00 ms | 144 帧 / 约 3 ms | 6.0 ms | 1（启动时） |
-| AudioRelay 虚拟声卡，独占 | 自动改用共享 | 480 帧 / 约 10 ms | 约 10 ms | 0 |
+## Latency presets
 
-- 独占时的「输出延迟」是 IAudioClock 量的真实排队（已写入减去声卡播放位置，每秒平均）。输出这一段大约少 4–5 ms，**但没有回环实测**：独占时对这个设备的回环采集直接打不开（见下），没法像上表那样用 echo 量；要测真实往返得把声卡的线路输出接回线路输入。
-- 试听（INZONE 耳机，独占，440 Hz 测试音）：两耳都有声音、音色正常。AWDL 开着、默认档位时有轻微「电流爆音」，同时段统计是 xrun 0、欠载 94 次 / 60 秒；改成固定 150 ms 缓冲后欠载 0、xrun 0，爆音消失。所以爆音来自 Wi-Fi 卡顿造成的欠载（欠载时 1 ms 淡出到静音，纯音上仍能听到一下），不是独占输出本身。格式转换（float32 / int32 / 高位对齐的 int24-in-32 / 3 字节 int24 / int16）有单元测试。8 声道设备上立体声写在前两个声道（按设备的声道掩码就是左前 / 右前），其余声道补零。
-- AudioRelay 的虚拟声卡驱动接受 3 ms 周期，实际却约 15 ms 才唤醒一次，每次只能补 3 ms 数据，声音全是空洞。现在启动时先写 300 ms 静音、统计实际唤醒间隔，超过周期 1.5 倍就判定不适合独占，自动改用共享，统计里写明原因（「驱动没有按 3.00 ms 周期唤醒（实测平均 15.1 ms 一次）」）。
-- 独占期间其他程序（游戏、Discord）不能在这个设备上出声，对这个设备的回环采集也打不开（AUDCLNT_E_DEVICE_IN_USE），所以只建议给 LatRelay 单独用一个输出设备（例如另一块声卡或 USB 耳机）时开启。用第二个 LatRelay 接收端模拟「别的程序」实测了三种顺序：
-  - 别的程序先用共享模式占着，再开独占：独占成功，原来那个程序失去这个设备、打开时报「设备正被其他程序独占使用」。
-  - 先开独占，别的程序再用共享模式打开：对方报同样的错。
-  - 别的程序已经独占，LatRelay 再开独占：独占和退回的共享都打不开，LatRelay 约每秒重试一次，对方释放后自动开始播放。
-- 打不开（被别人独占、系统设置禁止独占、找不到支持的格式、驱动不按周期唤醒）时自动改用共享模式，统计里的「Windows 音频引擎」一行写明实际用的是哪种模式和原因。运行中设备失效时报错并重建播放流（按代码逻辑，没有做拔设备的实测）。
-- 只对 Windows 当接收端有用。Windows 当发送端时采的是混音引擎的回环，独占和它无关。
+| Preset | Device buffer | Jitter buffer from | Good for |
+|---|---|---|---|
+| Extreme | 16 frames | 1 ms | Wired network, light CPU load |
+| **Low latency** (default) | 32 frames | 2 ms | Most setups |
+| Balanced | 64 frames | 5 ms | Typical Wi-Fi |
+| Stable | 128 frames | 15 ms | Poor Wi-Fi, older machines |
 
-## 构建
+Except for *Custom*, the jitter buffer grows only after a real dropout and shrinks again once the network settles.
 
-需要 Rust 1.95 及以上版本（eframe 的最低要求；开发时用的是 1.100）（<https://rustup.rs>）。
+## Performance
+
+Measured with `latrelay echo`, which times a click through the full path and back (digital loopback, no acoustic path).
+
+| Path | Median round trip |
+|---|---|
+| macOS, same machine, *Low latency* | **3.8 ms** |
+| macOS, same machine, *Extreme* | **3.1 ms** |
+| Windows, same machine (10 ms audio engine period) | 23–30 ms |
+
+Numbers come from one Mac and one Windows desktop. On Windows, optional **exclusive-mode output** bypasses the system mixer and reports about 6 ms of output latency, against a 10 ms engine period in shared mode. On Wi-Fi, AirDrop's AWDL interface can stall packets every ~0.5 s; LatRelay can turn it off while running (*Settings → Network*, macOS only).
+
+## Command line
+
+The same binary is a CLI when given a subcommand (on Windows use `latrelay-cli.exe`):
 
 ```bash
-cargo build --release
+latrelay devices                               # list sources and outputs
+latrelay send                                  # send system audio
+latrelay send --mic --source "MacBook Pro Microphone"
+latrelay recv                                  # find and connect to the first sender
+latrelay recv 192.168.1.10 --output "CABLE Input"
+latrelay reflect 192.168.1.10                  # on B: reflect audio back to A
+latrelay echo 192.168.1.20                     # on A: measure the round trip through B
 ```
 
-生成的程序是 `target/release/latrelay`（Windows 上是 `latrelay.exe`）。不带参数运行时打开图形界面，带子命令时作为命令行工具运行。
+Run `latrelay <command> --help` for all options.
 
-macOS 打包成 .app（"系统声音"采集和麦克风授权都需要以 .app 身份运行）：
+## Build from source
+
+Requires Rust 1.95+.
 
 ```bash
-bash scripts/bundle_macos.sh            # 生成 dist/LatRelay.app
-UNIVERSAL=1 bash scripts/bundle_macos.sh  # 同时包含 Intel 和 Apple 芯片
+cargo build --release                       # target/release/latrelay
+bash scripts/bundle_macos.sh                # macOS: dist/LatRelay.app (needed for audio permissions)
+UNIVERSAL=1 bash scripts/bundle_macos.sh    # macOS: Apple silicon + Intel (rustup target add x86_64-apple-darwin)
 ```
 
-Windows 在本机用 MSVC 工具链直接 `cargo build --release` 即可，不需要额外依赖。会生成两个程序：
-
-- `latrelay.exe`（发布时改名 `LatRelay.exe`）：窗口程序，双击打开界面，不弹黑框；
-- `latrelay-cli.exe`：命令行入口，放在 `LatRelay.exe` 同一目录。窗口程序在 cmd 里运行时 cmd 不等它结束、也拿不到输出，所以命令行请用 `latrelay-cli.exe devices`、`latrelay-cli.exe send ...` 等。
-
-也可以在 Mac 上交叉编译 Windows 版（需要 `cargo install cargo-xwin`，首次会下载 MSVC CRT 和 Windows SDK 头文件，需同意微软许可）：
+Cross-compile the Windows build from macOS with [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```bash
 rustup target add x86_64-pc-windows-msvc
 XWIN_ACCEPT_LICENSE=1 cargo xwin build --release --target x86_64-pc-windows-msvc
-# 产物：target/x86_64-pc-windows-msvc/release/latrelay.exe 和 latrelay-cli.exe
 ```
 
-## 使用
+Set `LATRELAY_UPDATE_URL=github:<owner>/<repo>` at build time to bake in an update source.
 
-### 图形界面
+## Limitations
 
-左侧是三个页面：**发送**、**接收**、**设置**，正在运行的页面旁边有绿点。每页从上到下：
+- LAN only, by design: audio is uncompressed (~1.6 Mbps for 48 kHz stereo). No Opus yet.
+- RNNoise denoise works at 48 kHz only.
+- Echo cancellation only removes audio played by the local LatRelay receiver.
+- Builds are unsigned; the universal macOS build has been tested on Apple silicon only.
 
-1. **状态卡**：现在的状态、最重要的一个数字（接收端是端到端延迟和近 10 秒平均/最大值，发送端是正在收听的设备数和本机地址）、主按钮、电平表、告警。
-2. **常用设置**：只放必须选的东西（音源 / 发送端和输出设备 / 延迟档位）。运行中会锁定，避免误操作。
-3. **音量与音效**：随时可调，立即生效。
-4. **高级设置**、**详细统计**：默认折叠。详细统计里有一条分段的「延迟构成」条，直接看出时间花在发送端、网络、抖动缓冲还是输出设备上。
-
-使用步骤：
-
-1. 发送端：在「发送」页选音源，"[系统声音]"是回环采集，"[麦克风]"是麦克风，然后点「开始发送」。
-2. 接收端：在「接收」页从搜到的发送端里点一个（或手动填 IP），选好输出设备，点「连接」。
-3. 延迟档位（两端都有）：
-
-| 档位 | 设备缓冲 | 抖动缓冲起点 | 适合 |
-|---|---|---|---|
-| 极限 | 16 帧 | 1 ms | 有线网络、电脑负载不高 |
-| 低延迟（默认） | 32 帧 | 2 ms | 大多数情况 |
-| 均衡 | 64 帧 | 5 ms | 一般 Wi-Fi |
-| 稳定 | 128 帧 | 15 ms | 信号差的 Wi-Fi、老电脑 |
-| 自定义 | 手动 | 手动、固定 | 调试 |
-
-除「自定义」外，抖动缓冲都是自适应的：只有真的断音才加大，网络稳定 8 秒左右再慢慢降回去。
-
-「设置」页里可以打开：界面语言、托盘图标、登录系统时自动启动、启动后自动发送、启动后自动连接上次的发送端、启动时隐藏到托盘、关闭窗口时隐藏到托盘（之后用托盘菜单或左下角「退出」真正退出）。没有托盘图标时，这两项变为最小化。
-
-**托盘图标**：macOS 在菜单栏，点击出菜单；Windows 在任务栏通知区，左键单击打开主窗口，右键出菜单。菜单第一行显示当前状态（例如「发送中 · 2 个设备在听」「接收中 · 3.8 ms」），下面是显示主窗口、开始/停止发送、连接上次的发送端/断开、接收静音、退出。隐藏到托盘时 macOS 的 Dock 图标也会收起。
-
-### 麦克风语音处理
-
-发送端的音源是麦克风时，「音量与音效」里多出两项（采集系统声音时不出现，也不生效）：
-
-| 功能 | 作用 | 代价 |
-|---|---|---|
-| 回声消除 | 用扬声器收听时，消掉漏进麦克风的对方声音。实测（语音、40 ms 回声路径）回声压低约 60 dB，双讲时本地人声只损失约 3.5 dB | +10 ms |
-| 自动增益 | 把忽大忽小的人声拉到稳定音量。实测 −44 dBFS 的小声语音被提升约 20 dB，不削波 | +10 ms |
-| AI 降噪（原有） | 去键盘声、风扇声 | +10 ms |
-
-三者共用同一个 10 ms 处理块，开几个都只多 10 ms；全部关闭时这一段完全跳过，零延迟。处理在采集回调里完成，每 10 ms 约 0.06 ms CPU（Apple M 系列，单声道）。
-
-**回声消除的限制**：它的参考信号是**本机 LatRelay 接收端正在播放的声音**，适用于"这台电脑既用 LatRelay 收听，又把麦克风发出去"的场景（例如拿笔记本当另一台电脑的扬声器 + 麦克风）。其他软件播放的声音不在参考信号里，消不掉；戴耳机时不需要开。实现基于 [sonora](https://crates.io/crates/sonora)（WebRTC 音频处理的纯 Rust 移植），两个平台行为一致，不依赖系统自带的语音处理。
-
-### 检查更新
-
-「设置 → 关于与更新」里填写更新源：
-
-- GitHub 发布页：`github:用户名/仓库名`（读取 releases/latest）；
-- 或任意返回 JSON 的地址：`{"version": "0.2.0", "url": "下载页地址", "notes": "更新说明"}`。
-
-只在点「检查更新」或开启「启动时自动检查」时才联网，请求只带通用的 User-Agent，不带设备名等本机信息；发现新版本时只提示并打开下载页，不会自动下载安装。联网使用系统自带的 curl。构建时设置环境变量 `LATRELAY_UPDATE_URL` 可以预置默认更新源。
-
-另外，局域网发现报文里带有对方的程序版本，对方版本比本机新时「关于与更新」里会提示（不需要联网）。旧版本发送端不带版本号，照样兼容。
-
-### 命令行
-
-```bash
-latrelay devices                                   # 列出设备
-latrelay send                                      # 发送默认输出设备的系统声音
-latrelay send --source "MacBook Pro Microphone" --mic  # 发送麦克风（参数见 send --help）
-latrelay recv                                      # 自动搜索并连接第一个发送端
-latrelay recv 192.168.1.10 --output "CABLE Input"   # 输出到虚拟声卡，当麦克风用
-latrelay-cli.exe recv 192.168.1.10 --output Realtek --exclusive  # Windows：独占模式输出（周期约 3 ms，占住该设备）
-```
-
-实测两台机器之间的真实往返延迟（A 的 IP 是 192.168.1.10，B 的 IP 是 192.168.1.20）：
-
-```bash
-latrelay reflect 192.168.1.10   # 在 B 上运行
-```
-
-```bash
-latrelay echo 192.168.1.20      # 在 A 上运行
-```
-
-也可以把任意一条链路接成环，在本机设备上测（例如对比别的软件）：`latrelay echo --capture <本机输出设备>` 发脉冲，回环采集该设备，测脉冲绕一圈后在这台设备上出现的时间。加 `--bed 0.01` 会在脉冲底下垫一个持续的低电平底音，排除对方软件静音时暂停 / 重新缓冲的影响。脉冲间隔是 0.5–0.75 秒随机（避免总落在周期性 Wi-Fi 卡顿的同一相位），结束时报告丢失率（400 ms 内没测到回声的脉冲）。
-
-每个子命令都可以加 `--help` 查看全部参数。Windows 上把 `latrelay` 换成 `latrelay-cli.exe`。`--device` / `--source` / `--output` 可以只写设备名的一部分（例如 `--device Realtek`），只要不产生歧义。
-
-## 把另一台设备的声音当麦克风
-
-接收端需要一个虚拟声卡：
-
-- **Windows**：安装 [VB-CABLE](https://vb-audio.com/Cable/)。接收端输出选「CABLE Input」，游戏或语音软件的麦克风选「CABLE Output」。
-- **macOS**：安装 [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole)。接收端输出选「BlackHole 2ch」，其他软件的麦克风也选「BlackHole 2ch」。
-
-**macOS 注意**：BlackHole 这类虚拟声卡同时带输入端，第一次往它输出时 macOS 会弹出「麦克风」授权，必须点「允许」，否则一直没有声音。如果之前点了拒绝，可以到 系统设置 → 隐私与安全性 → 麦克风 里打开 LatRelay。界面卡在打开设备超过 3 秒时也会显示这条提示。
-
-## 权限与防火墙
-
-- macOS 采集"系统声音"需要 macOS 14.2 及以上版本，首次使用会请求「录制系统音频」权限；采集麦克风会请求「麦克风」权限。
-- Windows 首次运行时防火墙会询问是否允许网络访问，请勾选「专用网络」。
-- 默认使用 UDP 端口 47800（发现、控制、音频都走这一个端口）。发送端可以用 `send --port` 修改，接收端把端口写在地址里，例如 `recv 192.168.1.10:47900`。
-
-## 音质：收到什么就播放什么吗？
-
-不完全是。数据本身是无损的 16 位 PCM（对游戏音频来说足够，动态范围 96 dB），但在接收端播放之前还有几步会改动声音，这一版逐个处理了：
-
-| 环节 | 以前的问题 | 现在 |
-|---|---|---|
-| 时钟漂移补偿 | 两台设备的晶振总有几十 ppm 的偏差，必须持续微调重采样。以前用三次 Hermite 插值，插值相位缓慢转动时 12 kHz 起伏约 1 dB、18 kHz 约 5 dB，脚步声、金属声会周期性变闷 | 16 抽头 Kaiser 加窗 sinc：15 kHz 以下平坦，18 kHz 仅 −0.3 dB，不同相位之间差异小于 0.01 dB（有单元测试） |
-| 调音量 | 增益一步跳变，拖滑块时有"拉链声" | 5 ms 平滑 |
-| 开始播放 / 断音 | 从静音直接跳到有声，或从有声直接跳到 0，会有"咔哒"一声 | 开始时 1 ms 淡入；断音时从最后一个样本淡出 |
-| 限幅 | 音量开太大时硬削波 | 只在超过 0.95 时软限幅，正常音量完全不起作用 |
-| 丢包 | 丢一个包会少 2 ms 声音 | 不变（有线局域网下几乎不丢包；有丢包时界面会告警） |
-
-两端采样率相同（都是 48 kHz）时，除了时钟漂移的微调之外不做任何重采样。
-
-## 统计项说明
-
-- **估计端到端延迟** = 发送端（采集到发出）+ 单程网络延迟 + 抖动缓冲实际等待时间 + 输出设备延迟。「详细统计」里有分段条显示这四部分。
-- **欠载（断音）**：抖动缓冲被取空的次数，这时会听到断音。
-- **设备 xrun**：系统报告音频线程超时的次数。偶发不要紧；持续增长说明电脑负载过高，或者输出缓冲（帧数）设得太小。
-- **中断**：发送端停止、静音或网络长时间中断的次数，不计入欠载。
-
-## 和 AudioRelay 相比
-
-已经有的：系统声音 / 麦克风传输、自动发现、多个接收端、当作虚拟麦克风、音量 / 静音、降噪、回声消除、自动增益、托盘图标、中英文界面、检查更新、开机自启、后台运行、自动重连、延迟档位、连接统计。
-
-### 实测延迟对比（2026-11-30）
-
-同一套设备、同一条链路，只把 **Windows → Mac** 这一段换成 AudioRelay 或 LatRelay，其余完全相同：
-
-> Mac `latrelay echo --capture EShareAudio` 发脉冲 →（Wi-Fi，LatRelay）→ Windows 接收端播放到「Virtual Speakers for AudioRelay」→ **回程** → Mac 播放到 EShareAudio → Mac 回环采集
-
-- 回程 A：Windows `latrelay send --source "Virtual Speakers"` + Mac `latrelay recv --output EShareAudio`
-- 回程 B：Windows AudioRelay 服务端（音源 Virtual Speakers）+ Mac AudioRelay 0.27.5 播放器（输出 EShareAudio，缓冲用默认；在 Mac 播放器界面上没找到缓冲设置；界面显示的缓冲在 21–87 ms 之间变化；日志显示它把 48 kHz 重采样到 44.1 kHz 输出）
-- 两个回程交替测，每轮 60 个脉冲；测 A 时断开 AudioRelay，避免它的回声混进来
-- 各轮用的版本不完全相同：A 的 46.7 / 55.2 和 B 的 144.5 / 146.5 是在修正过程中的中间版本上测的，A 的 57.7、两轮固定 80 ms、B 的 149.1 / 148.9 / 144.1（带底音）是最终版本
-
-| 回程 | 往返中位数（各轮） | P95 | 丢失 |
-|---|---|---|---|
-| LatRelay，自适应缓冲（默认） | **46.7 / 55.2 / 57.7 ms** | 54–68 ms | 12–18 % |
-| LatRelay，固定 80 ms 缓冲（`--target-ms 80 --fixed`） | 123.6 / 124.3 ms | 131 ms | 12 % |
-| AudioRelay | 144.5 / 146.5 / 149.1 / 148.9 ms | 150–156 ms | 7–12 % |
-| AudioRelay，脉冲底下垫 0.01 幅度的持续底音（`echo --bed 0.01`） | 144.1 ms | 152 ms | 12 % |
-| **关掉 AWDL 后（Wi-Fi 不再周期性卡顿）**：LatRelay 自适应 | 53.8 / 50.2 ms | 63–67 ms | 2 % |
-| 关掉 AWDL 后：AudioRelay | 86.1 / 91.7 ms（带底音） | 97–98 ms | 2–5 % |
-
-去程（Mac → Windows）三种情况完全一样，所以两行之差就是 Windows → Mac 这一段的差：
-
-- **默认设置下，LatRelay 比 AudioRelay 少约 90–95 ms。** 按 LatRelay 自己估计的这一段约 25 ms 反推，AudioRelay 这一段约 120 ms（推算值，不是单独测的）。
-- 垫上持续底音后 AudioRelay 仍是约 144 ms，说明这不是"静音后重新缓冲"的启动延迟，而是稳态延迟。
-- 代价是：这台 Mac 的 Wi-Fi 每 0.5 秒卡一次、每次最长约 75 ms（见上文 AWDL），LatRelay 默认不为这么长的卡顿留缓冲（留了也只是每次都多等 75 ms），所以每次卡顿断一下：Mac 接收端每轮约 80 次欠载，固定 80 ms 时为 0。表里的丢失率主要来自三种回程共用的去程（Windows 接收端同样每秒约 2 次欠载），60 个脉冲也分辨不出回程之间的差别，所以不要拿丢失率一栏比较回程。
-- 把 LatRelay 的缓冲设成能扛住卡顿的 80 ms（Mac 接收端欠载 0），延迟仍然**少约 20–25 ms**。
-- Wi-Fi 不卡时（关掉 AWDL）AudioRelay 的自适应缓冲也会降下来，差距缩小到约 **35–40 ms**，LatRelay 仍然更快；丢失率两边都降到 2–5 %。LatRelay 这一圈几乎没变快，因为主要耗在 Windows 两段 10 ms 引擎周期上。有线网络没有测。
-- 局限：只测了这一台 Mac、这一个网络；端点都是虚拟声卡，不含真实硬件的输出缓冲；是单一环境下的测量，不是 AudioRelay 的官方数据。
-
-测这一组数据时还修了三个问题（上表 Mac ↔ Windows 那一行已用修正后的版本复测）：
-
-- 周期性 Wi-Fi 卡顿会把时钟漂移估计单向推到 ±2000 ppm 上限（自适应缓冲时偏快、固定大缓冲时偏慢并把水位多抬约 15 ms）。现在起播 / 欠载 / 丢积压后要平稳 1 秒才学习，有断流的统计窗口不参与控制，积分只在误差小于 5 ms 时进行。
-- echo 的起音检测把脉冲起振的头几个样本（0.02–0.1）当成"已经有声音"，接下来越过 0.1 的部分被忽略，本机回环都会漏掉约 77 % 的脉冲（不影响测到的时间，只是样本少且有偏）。
-- 固定 500 ms 的脉冲间隔和 0.5 秒周期的卡顿同步，总采到同一个相位；改成随机间隔。
-
-和 AudioRelay 做法不同的：
-
-- **回声消除 / 自动增益**：AudioRelay 的 Mic 模式打开的是 Android 系统自带的语音处理；LatRelay 自己实现（WebRTC AEC3 / AGC2 的纯 Rust 版），参考信号只有本机接收端播放的声音，见上文。
-
-有意不做或还没做的：
-
-- **压缩编码（Opus）**：Opus 是有损编码，能把约 1.5 Mbps 的 PCM 压到 64–256 kbps，并带丢包隐藏和前向纠错，适合手机流量、跨公网或很差的 Wi-Fi。代价是编解码本身至少增加约 5 ms（2.5 ms 帧 + 2.5 ms 前瞻），而且不再是原始数据。局域网里 1.5 Mbps 不是问题，所以没做；以后可能为差的 Wi-Fi 加一个可选项。
-- **查看日志、错误上报**：没有。
-- **手机端（Android / iOS）**、**USB 网络共享**：还没有。
-
-## 已知限制 / 待办
-
-- Windows 接收端默认通过 cpal 的 WASAPI 共享模式输出，下限是音频引擎周期（这台电脑上所有设备都是 10 ms）。可选的独占模式输出（见上文）周期 3 ms，但会占住该设备，而且输出延迟的改善还没有用线路回环实测。
-- 降噪（RNNoise）只支持 48 kHz。音源是其他采样率时界面会提示"降噪没有生效"，命令行也会打印提示。
-- Windows 真机已实测：设备列表、系统声音回环发送、接收播放、回声往返（见上表）、麦克风采集在打开回声消除 + 自动增益 + 降噪时能正常启动和运行（480 帧回调；没有接收端，所以回声消除没有参考信号，消除效果未验证）。图形界面、托盘图标、关闭到托盘、英文界面、开机自启（注册表）、带真实声音的回声消除需要在 Windows 桌面上手动检查。
-- 断音的归类：接收端用发送端的采集时间戳计算每个包的「网络滞留」（到达间隔比采集间隔多出来的时间）。缓冲读空后，如果恢复时到达的包被网络扣住了足以解释这段空白的时间，就算「欠载」（界面上的「断音」），否则（发送端采集时间戳同样跳过了这段时间，或 1 秒内都没恢复）算「中断」（发送端停过：静音、重建、断开），不调整缓冲。自适应模式下，只有目标缓冲上限盖得住的卡顿才会抬高目标；更长的卡顿抬了也照样断，只会白白增加延迟。命令行的统计行会显示「网络滞留最大」。
-- 命令行（`latrelay --help` 和运行时输出）只有中文；界面支持中英文。
-
-## 许可证
+## License
 
 [MIT](LICENSE)

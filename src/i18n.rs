@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Language {
     /// 跟随系统
-    #[default]
     Auto,
     Zh,
+    /// 默认英文
+    #[default]
     En,
 }
 
-static EN: AtomicBool = AtomicBool::new(false);
+static EN: AtomicBool = AtomicBool::new(true);
 
 /// 系统语言是不是中文。
 fn system_is_zh() -> bool {
