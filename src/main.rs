@@ -5,6 +5,8 @@
 mod i18n;
 mod audio;
 mod autostart;
+#[cfg(target_os = "macos")]
+mod awdl;
 mod config;
 mod dsp;
 mod gui;

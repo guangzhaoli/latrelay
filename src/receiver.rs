@@ -203,8 +203,8 @@ impl StallAdvice {
             )
         };
         let fix = tr(
-            "如果某一端是用 Wi-Fi 的 Mac，这通常是 AWDL（隔空投送 / 接力 / 随航）造成的：在那台 Mac 的终端执行 sudo ifconfig awdl0 down 可临时关闭（重启或执行 sudo ifconfig awdl0 up 恢复）。",
-            "If either end is a Mac on Wi-Fi, this is usually AWDL (AirDrop / Handoff / Sidecar): run sudo ifconfig awdl0 down in Terminal on that Mac to turn it off until restart (sudo ifconfig awdl0 up restores it).",
+            "如果某一端是用 Wi-Fi 的 Mac，这通常是 AWDL（隔空投送 / 接力 / 随航）造成的：在那台 Mac 的 LatRelay「设置 → 网络」里勾选「运行期间关闭 AWDL」（退出后自动恢复），或在终端执行 sudo ifconfig awdl0 down（重启或 sudo ifconfig awdl0 up 恢复）。",
+            "If either end is a Mac on Wi-Fi, this is usually AWDL (AirDrop / Handoff / Sidecar): on that Mac, tick \"Turn off AWDL while LatRelay runs\" under Settings → Network (restored when LatRelay quits), or run sudo ifconfig awdl0 down in Terminal (sudo ifconfig awdl0 up or a restart restores it).",
         );
         format!("{head}{body}{fix}")
     }

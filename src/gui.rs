@@ -104,6 +104,22 @@ enum Level {
     Error,
 }
 
+/// macOS「运行期间关闭 AWDL」开关的状态。
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct AwdlUi {
+    guard: Option<crate::awdl::Guard>,
+    started: Option<Instant>,
+    /// 正在等用户输管理员密码。
+    pending: Option<std::sync::mpsc::Receiver<Result<crate::awdl::Guard, crate::awdl::StartError>>>,
+    /// awdl0 现在是否开着；None = 没有这个接口（不显示开关）。
+    up: Option<bool>,
+    polled: Option<Instant>,
+    note: Option<(Level, String)>,
+    /// 刚取消勾选：守护 1 秒内恢复 AWDL，这段时间显示"正在恢复"。
+    restoring: Option<Instant>,
+}
+
 /// 接收端近 10 秒的健康状况（每秒采一个快照）。
 #[derive(Default)]
 struct Health {
@@ -172,6 +188,8 @@ struct App {
     /// 窗口已隐藏到托盘。
     hidden: bool,
     last_tray_update: Instant,
+    #[cfg(target_os = "macos")]
+    awdl: AwdlUi,
 }
 
 impl App {
@@ -209,6 +227,8 @@ impl App {
             tray: None,
             hidden: start_hidden,
             last_tray_update: Instant::now(),
+            #[cfg(target_os = "macos")]
+            awdl: AwdlUi::default(),
         };
         app.refresh_devices();
         if app.cfg.update_auto && !app.update_source().is_empty() {
@@ -1382,6 +1402,9 @@ impl App {
             }
         });
 
+        #[cfg(target_os = "macos")]
+        self.awdl_card(ui);
+
         card(ui, |ui| {
             card_title(ui, tr("关于与更新", "About & updates"), "");
             egui::Grid::new("about_g").num_columns(2).max_col_width(col2_width(ui)).spacing([14.0, 8.0]).show(ui, |ui| {
@@ -1695,10 +1718,109 @@ fn level_meter(ui: &mut egui::Ui, peak: f32) {
     });
 }
 
+#[cfg(target_os = "macos")]
+impl App {
+    /// 收密码框的结果；每秒刷新一次 awdl0 状态，并确认守护还在。
+    fn awdl_poll(&mut self, ctx: &egui::Context) {
+        use crate::awdl::StartError;
+        let a = &mut self.awdl;
+        if let Some(rx) = &a.pending {
+            match rx.try_recv() {
+                Ok(r) => {
+                    a.pending = None;
+                    a.polled = None;
+                    match r {
+                        Ok(g) => {
+                            a.guard = Some(g);
+                            a.started = Some(Instant::now());
+                            a.note = None;
+                        }
+                        Err(StartError::Cancelled) => a.note = None,
+                        Err(StartError::Failed(e)) => {
+                            a.note = Some((Level::Warn, tf!("没能关闭 AWDL：{e}", "Could not turn off AWDL: {e}")))
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => a.pending = None,
+            }
+        }
+        if a.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            a.polled = Some(Instant::now());
+            a.up = crate::awdl::is_up();
+            // 守护自己退出了（例如睡眠唤醒后心跳超时），它退出时已经恢复了 AWDL
+            if a.guard.is_some() && a.started.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) && !crate::awdl::guard_running() {
+                a.guard = None;
+                a.note = Some((Level::Warn, tr(
+                    "关闭 AWDL 的后台进程已经退出（可能是电脑睡眠过），AWDL 已恢复；需要的话重新勾选。",
+                    "The helper that keeps AWDL off has exited (perhaps the Mac slept) and AWDL is back on; tick the box again if needed.",
+                ).into()));
+            }
+        }
+        if a.guard.is_some() || a.pending.is_some() || a.restoring.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn awdl_card(&mut self, ui: &mut egui::Ui) {
+        if self.awdl.polled.is_none() {
+            self.awdl.up = crate::awdl::is_up();
+            self.awdl.polled = Some(Instant::now());
+        }
+        let Some(up) = self.awdl.up else { return };
+        card(ui, |ui| {
+            card_title(ui, tr("网络", "Network"), "");
+            let a = &mut self.awdl;
+            let busy = a.pending.is_some();
+            let mut on = a.guard.is_some() || busy;
+            let r = ui
+                .add_enabled(!busy, egui::Checkbox::new(&mut on, tr("LatRelay 运行期间关闭 AWDL（减少 Wi-Fi 周期性卡顿）", "Turn off AWDL while LatRelay runs (fewer periodic Wi-Fi stalls)")))
+                .on_hover_text(tr(
+                    "AWDL 是隔空投送、接力、随航等用的点对点 Wi-Fi，它会周期性切换信道，造成每 0.5 秒左右一次、最长约 70 ms 的卡顿。\n关闭期间隔空投送、无线随航、点对点隔空播放可能用不了，接力 / 通用剪贴板 / 通用控制可能不稳定；普通上网、局域网、蓝牙不受影响。\n需要输入一次管理员密码。LatRelay 退出（包括崩溃）后会自动恢复。",
+                    "AWDL is the peer-to-peer Wi-Fi used by AirDrop, Handoff, Sidecar and more. It hops channels periodically, causing stalls of up to ~70 ms about every 0.5 s.\nWhile it is off, AirDrop, wireless Sidecar and peer-to-peer AirPlay may not work, and Handoff / Universal Clipboard / Universal Control may be unreliable. Normal Wi-Fi, LAN and Bluetooth are unaffected.\nAsks for an administrator password once. Restored automatically when LatRelay quits (even if it crashes).",
+                ));
+            if r.changed() {
+                if on {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::awdl::Guard::start());
+                        ctx.request_repaint();
+                    });
+                    a.pending = Some(rx);
+                    a.note = None;
+                } else {
+                    a.guard = None;
+                    a.polled = None;
+                    a.restoring = Some(Instant::now());
+                }
+            }
+            let status = if busy {
+                tr("等待输入管理员密码…", "Waiting for the administrator password…").to_string()
+            } else {
+                let restoring = a.restoring.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+                match (a.guard.is_some(), up) {
+                    (false, false) if restoring => tr("正在恢复 AWDL…", "Restoring AWDL…").into(),
+                    (true, false) => tr("AWDL 已关闭；退出 LatRelay 后自动恢复。", "AWDL is off; it comes back when LatRelay quits.").into(),
+                    (true, true) => tr("正在关闭 AWDL…", "Turning AWDL off…").into(),
+                    (false, true) => tr("AWDL 现在开着。", "AWDL is currently on.").into(),
+                    (false, false) => tr("AWDL 现在是关着的（不是 LatRelay 关的）。", "AWDL is currently off (not by LatRelay).").into(),
+                }
+            };
+            ui.label(RichText::new(status).weak().small());
+            if let Some((lv, msg)) = a.note.clone() {
+                banner(ui, lv, &msg);
+            }
+        });
+    }
+}
+
 impl eframe::App for App {
     /// 每帧之前、以及窗口隐藏时有人 request_repaint 都会调用：托盘命令在这里处理。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray(ctx);
+        #[cfg(target_os = "macos")]
+        self.awdl_poll(ctx);
         if self.hidden && self.tray.is_some() && (self.sender.is_some() || self.receiver.is_some()) {
             // 隐藏时 ui() 不跑：每秒醒一次，刷新托盘上的状态
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -1759,6 +1881,11 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save();
+        // 写停止文件：守护 1 秒内恢复 AWDL（就算这里没执行到，进程没了守护也会自己恢复）
+        #[cfg(target_os = "macos")]
+        {
+            self.awdl.guard = None;
+        }
         self.sender = None;
         self.receiver = None;
     }
