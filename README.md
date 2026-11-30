@@ -16,7 +16,7 @@
 
 到 [Releases](https://github.com/guangzhaoli/latrelay/releases) 下载最新版：
 
-- **macOS**（11 及以上，Apple 芯片和 Intel 通用）：`LatRelay-版本-macos-universal.zip`，解压后把 `LatRelay.app` 拖进「应用程序」。应用没有经过 Apple 公证，第一次打开时请在 Finder 里**右键 → 打开**，或在「系统设置 → 隐私与安全性」里点「仍要打开」。
+- **macOS**（Apple 芯片和 Intel 通用；采集系统声音需要 macOS 14.2 及以上，更早的版本未测试）：`LatRelay-版本-macos-universal.zip`，解压后把 `LatRelay.app` 拖进「应用程序」。应用没有经过 Apple 公证，第一次打开会被拦下：到「系统设置 → 隐私与安全性」页面底部点「仍要打开」；或在终端运行 `xattr -dr com.apple.quarantine /Applications/LatRelay.app` 后再打开。
 - **Windows**（10 / 11，x64）：`LatRelay-版本-windows-x64.zip`，解压到任意文件夹，双击 `LatRelay.exe` 打开界面；`latrelay-cli.exe` 是命令行版。没有代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
 
 两台设备装好后：一台点「发送 → 开始发送」，另一台打开「接收」会自动找到它，点「连接」即可。
