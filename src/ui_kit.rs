@@ -336,6 +336,11 @@ impl Form {
 
     /// 带说明的一行：说明文字在标签下方，小一号灰色。
     pub fn row_note(&mut self, ui: &mut Ui, label: &str, note: &str, add: impl FnOnce(&mut Ui)) {
+        self.row_note_warn(ui, label, note, false, add);
+    }
+
+    /// 同上；`warn` 为真时说明文字用橙色（提醒某项没生效等）。
+    pub fn row_note_warn(&mut self, ui: &mut Ui, label: &str, note: &str, warn: bool, add: impl FnOnce(&mut Ui)) {
         self.separator(ui);
         let p = pal(ui);
         let w = ui.available_width();
@@ -345,7 +350,7 @@ impl Form {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
         });
         if !note.is_empty() {
-            ui.add(egui::Label::new(RichText::new(note).size(11.0).color(p.secondary)).wrap());
+            ui.add(egui::Label::new(RichText::new(note).size(11.0).color(if warn { p.orange } else { p.secondary })).wrap());
             ui.add_space(8.0);
         }
     }

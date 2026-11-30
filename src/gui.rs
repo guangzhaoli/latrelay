@@ -46,6 +46,10 @@ struct Preview {
     scroll: f32,
     send: bool,
     recv: bool,
+    /// 顶部显示一条示例错误。
+    err: bool,
+    /// 接收页切到「当作麦克风」（显示提示条）。
+    mic: bool,
 }
 
 impl Preview {
@@ -75,6 +79,8 @@ impl Preview {
                 "scroll" => p.scroll = num.unwrap_or(0.0),
                 "send" => p.send = val == "1",
                 "recv" => p.recv = val == "1",
+                "err" => p.err = val == "1",
+                "mic" => p.mic = val == "1",
                 _ => {}
             }
         }
@@ -251,6 +257,9 @@ impl App {
                 cfg.receiver.server = "127.0.0.1".into();
                 cfg.auto_connect = true;
             }
+            if p.mic {
+                cfg.mic_mode = true;
+            }
         }
         apply_theme(ctx, cfg.dark);
         let pin_s = pin_str(cfg.sender.pin);
@@ -288,6 +297,9 @@ impl App {
             preview,
             preview_frames: 0,
         };
+        if app.preview.as_ref().is_some_and(|p| p.err) {
+            app.error = Some(tr("（预览）连接失败：找不到发送端 192.168.1.20:47800，确认对方已开始发送", "(preview) Connection failed: no sender at 192.168.1.20:47800; make sure it has started").into());
+        }
         app.refresh_devices();
         if app.cfg.update_auto && !app.update_source().is_empty() {
             app.check_update(ctx);
@@ -776,6 +788,7 @@ impl App {
                     }
                 });
             });
+            let denoise_warn = self.cfg.sender.denoise && src_rate.is_some_and(|r| r != 48000);
             let denoise_note = match src_rate.filter(|r| *r != 48000) {
                 Some(r) if self.cfg.sender.denoise => tf!(
                     "当前音源是 {r} Hz，降噪没有生效（可在系统声音设置里把该设备改成 48000 Hz）",
@@ -783,7 +796,7 @@ impl App {
                 ),
                 _ => tr("RNNoise：去键盘声、风扇声；会增加 10ms 延迟，仅 48kHz", "RNNoise: removes keyboard and fan noise; adds 10 ms latency, 48 kHz only").into(),
             };
-            f.row_note(ui, tr("AI 降噪", "AI denoise"), &denoise_note, |ui| {
+            f.row_note_warn(ui, tr("AI 降噪", "AI denoise"), &denoise_note, denoise_warn, |ui| {
                 if k::switch(ui, &mut self.cfg.sender.denoise).changed() {
                     if let Some(d) = &dsp {
                         d.denoise_enabled.store(self.cfg.sender.denoise, Ordering::Relaxed);
@@ -793,12 +806,13 @@ impl App {
             });
             // 回声消除 / 自动增益只对麦克风有意义
             if !self.cfg.sender.loopback {
-                let aec_note = if self.cfg.sender.aec && self.receiver.is_none() {
+                let aec_warn = self.cfg.sender.aec && self.receiver.is_none();
+                let aec_note = if aec_warn {
                     tr("本机没在接收，暂时没有要消除的声音", "Not receiving here, nothing to cancel yet")
                 } else {
                     tr("用扬声器收听时，消掉漏进麦克风的对方声音", "Removes remote audio leaking from speakers into the mic")
                 };
-                f.row_note(ui, tr("回声消除", "Echo cancellation"), aec_note, |ui| {
+                f.row_note_warn(ui, tr("回声消除", "Echo cancellation"), aec_note, aec_warn, |ui| {
                     if k::switch(ui, &mut self.cfg.sender.aec)
                         .on_hover_text(tr(
                             "只能消除本机 LatRelay 接收端正在播放的声音（例如用这台电脑既听游戏声又当麦克风）。\n其他软件播放的声音不在参考信号里，消不掉。戴耳机时不需要开。",
@@ -1976,12 +1990,11 @@ impl eframe::App for App {
             if let Some(e) = self.error.clone() {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 6 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(tr("关闭", "Close")).clicked() {
-                                self.error = None;
-                            }
-                            k::notice(ui, k::Tone::Error, &e);
-                        });
+                        let w = (ui.available_width() - 70.0).max(120.0);
+                        ui.allocate_ui(egui::vec2(w, 0.0), |ui| k::notice(ui, k::Tone::Error, &e));
+                        if k::push_small(ui, tr("关闭", "Close")).clicked() {
+                            self.error = None;
+                        }
                     });
                 });
             }
