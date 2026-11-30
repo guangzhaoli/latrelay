@@ -1556,6 +1556,7 @@ dependencies = [
  "eframe",
  "if-addrs",
  "libc",
+ "memmap2",
  "nnnoiseless",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

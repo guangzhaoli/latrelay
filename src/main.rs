@@ -18,6 +18,7 @@ mod pcm;
 mod resample;
 mod sender;
 mod tray;
+mod ui_kit;
 mod update;
 mod util;
 mod voice;
