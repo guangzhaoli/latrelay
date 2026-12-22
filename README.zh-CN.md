@@ -107,6 +107,10 @@ XWIN_ACCEPT_LICENSE=1 cargo xwin build --release --target x86_64-pc-windows-msvc
 - 回声消除只能消掉本机 LatRelay 接收端播放的声音。
 - 安装包没有签名；macOS 通用版只在 Apple 芯片上测试过。
 
+##
+
+- 致谢: [LINUXDO](https://linux.do)
+
 ## 许可证
 
 [MIT](LICENSE)
